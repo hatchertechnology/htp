@@ -1,0 +1,20 @@
+{
+  "verdict": "PASS",
+  "base": "c93b064",
+  "native_pg": "17.11",
+  "google_claims": 51,
+  "recovery_windows": {
+    "analytics": 13,
+    "conversions": 13,
+    "search": 17
+  },
+  "prior_rows": 12,
+  "first_reconnect_rows": 50,
+  "final_rows": 54,
+  "second_generation_claims": 3,
+  "second_generation_recovers_previously_omitted_day": true,
+  "all_supported_missing_dates_scheduled": true,
+  "prior_rows_and_snapshots_exact": true,
+  "view_job_rows_unchanged": true,
+  "partial_omitted_days_still_missing": true
+}
