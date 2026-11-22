@@ -1,3 +1,5 @@
+> **Superseded admission path:** the current candidate chooses API-only admission; direct bearer execution remains denied. See [API-ONLY-DESIGN.md](API-ONLY-DESIGN.md). Other limits below remain proposals.
+
 # Queries-only bounded Search contract — design for local review
 
 Status: candidate, not a migration, grant, activation, or production budget.

@@ -1,3 +1,5 @@
+> **Superseded admission path:** the current candidate chooses API-only admission; direct bearer execution remains denied. See [API-ONLY-DESIGN.md](API-ONLY-DESIGN.md). Other limits below remain proposals.
+
 # Materialized queries projection: source and admission assessment
 
 Design discussion only. No schema, migration, SQL implementation, grant, hosted read or activation is proposed here. This is a candidate architecture for independent review, not evidence that any bound is enforceable on the current system.
