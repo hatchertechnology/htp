@@ -6,4 +6,4 @@ Tests separate synthetic reader and completion logins with no memberships/direct
 
 An initial `SET ROLE` test failed because the fixture administrator remained `session_user` after `SET ROLE`, so superuser authority still allowed switching roles. The corrected test uses `SET SESSION AUTHORIZATION fixture_read`, confirms the target role switch is denied, then resets the disposable session. This tests that synthetic role membership only; it does not prove the production connection identity.
 
-The separate [single-input experiment](SINGLE-INPUT.md) derives toy projected rows from one bounded raw argument; the original deliberate mismatch test remains to demonstrate why separate caller-supplied projections are unsafe.
+The separate [single-input experiment](SINGLE-INPUT.md) derives toy projected rows from one bounded raw argument and exercises receipt-first stale-lease replay, pinning and a two-connection retry; the original deliberate mismatch test remains to demonstrate why separate caller-supplied projections are unsafe.

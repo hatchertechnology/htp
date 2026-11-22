@@ -14,3 +14,4 @@ done
 podman exec -i -e PGPASSWORD=synthetic "$fixture_name" psql -v ON_ERROR_STOP=1 -U supabase_admin -h 127.0.0.1 -d postgres < "$fixture_dir/test.sql"
 
 podman exec -i -e PGPASSWORD=synthetic "$fixture_name" psql -v ON_ERROR_STOP=1 -U supabase_admin -h 127.0.0.1 -d postgres < "$fixture_dir/single-input.sql"
+python3 "$fixture_dir/overlap_test.py" "$fixture_name"
