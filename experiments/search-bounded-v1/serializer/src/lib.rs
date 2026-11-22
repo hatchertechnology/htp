@@ -53,6 +53,44 @@ fn parse_request(bytes: &[u8]) -> Result<Request, &'static str> {
     Ok(r)
 }
 
+const COMPLETION_MAX: usize = 65_536;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Completion {
+    rows: Vec<CompletionRow>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompletionRow {
+    query: String,
+    clicks: u64,
+    impressions: u64,
+    ctr: f64,
+    position: f64,
+}
+fn parse_completion(raw: &[u8]) -> Result<Completion, &'static str> {
+    // This check is before serde parsing, but the caller already owns this byte slice.
+    if raw.len() > COMPLETION_MAX {
+        return Err("input_limit");
+    }
+    let source: Completion = serde_json::from_slice(raw).map_err(|_| "invalid_source")?;
+    if source.rows.len() > 25
+        || source.rows.iter().any(|r| {
+            r.query.len() > 256
+                || r.clicks > 9_007_199_254_740_991
+                || r.impressions > 9_007_199_254_740_991
+                || !r.ctr.is_finite()
+                || !(0.0..=1e9).contains(&r.ctr)
+                || !r.position.is_finite()
+                || !(0.0..=1e9).contains(&r.position)
+        })
+    {
+        return Err("invalid_source");
+    }
+    Ok(source)
+}
+
 #[derive(Clone, Serialize)]
 struct Row {
     query: String,
@@ -167,6 +205,24 @@ mod tests {
             .is_err()
         );
         assert!(parse_request(&[0xff]).is_err());
+    }
+    #[test]
+    fn completion_checks_raw_cap_before_parse_and_rejects_duplicate_fields() {
+        let body = r#"{"rows":[]}"#;
+        let exact = format!("{}{}", body, " ".repeat(COMPLETION_MAX - body.len()));
+        assert!(parse_completion(exact.as_bytes()).is_ok());
+        assert_eq!(
+            parse_completion(format!("{exact} ").as_bytes()).unwrap_err(),
+            "input_limit"
+        );
+        assert!(parse_completion(br#"{"rows":[],"rows":[]}"#).is_err());
+        assert!(parse_completion(br#"{"rows":[{"query":"a","query":"b","clicks":1,"impressions":2,"ctr":0.2,"position":1}]}"#).is_err());
+        let too_many = format!(
+            "{{\"rows\":[{}]}}",
+            vec![r#"{"query":"a","clicks":1,"impressions":2,"ctr":0.2,"position":1}"#; 26]
+                .join(",")
+        );
+        assert!(parse_completion(too_many.as_bytes()).is_err());
     }
     #[test]
     fn emitted_serde_json_is_bounded_with_escaping_and_cursor() {
