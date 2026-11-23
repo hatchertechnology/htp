@@ -22,7 +22,9 @@ const owner='00000000-0000-4000-8000-0000000000aa', other='00000000-0000-4000-80
 const site='00000000-0000-4000-8000-000000000002'
 const pgImage='public.ecr.aws/supabase/postgres:17.11.0.004'
 const restImage='public.ecr.aws/supabase/postgrest:v16.4'
-const evidence={status:'running',node:process.version,api_binary_sha256:sha(readFileSync(join(root,'target/debug/htp-api'))),harness_sha256:sha(readFileSync(fileURLToPath(import.meta.url))),htp_head:git(root),producer_head:git(producer),pg_image:pgImage,postgrest_image:restImage,checks:[],migrations:[]}
+const sourceFiles=['run.mjs','prototype/validate.mjs','prototype/install.sql','prototype/check.mjs','prototype/schema.json','prototype/registry.json','prototype/url-cases.json']
+const sourceHashes=Object.fromEntries(sourceFiles.map(path=>[path,sha(readFileSync(new URL(path,import.meta.url)))]))
+const evidence={source_inputs:sourceHashes,status:'running',node:process.version,api_binary_sha256:sha(readFileSync(join(root,'target/debug/htp-api'))),harness_sha256:sha(readFileSync(fileURLToPath(import.meta.url))),htp_head:git(root),producer_head:git(producer),pg_image:pgImage,postgrest_image:restImage,checks:[],migrations:[]}
 let api, gateway, prototypeActive=false
 function git(cwd){const r=spawnSync('git',['rev-parse','HEAD'],{cwd,encoding:'utf8'});assert.equal(r.status,0);return r.stdout.trim()}
 function command(args,input){const r=spawnSync('podman',args,{input,encoding:'utf8',maxBuffer:20*1024*1024});assert.equal(r.status,0,`${args[0]} failed: ${r.stderr}`);return r.stdout.trim()}
@@ -46,6 +48,7 @@ function deny(response){assert.ok(response.status>=400&&response.status<500,`${r
 const count=()=>Number(sql('select count(*) from public.seosmith_audits;'))
 function reset(){sql('truncate public.seosmith_audits cascade;')}
 try {
+ assert.equal(spawnSync('git',['status','--porcelain'],{cwd:root,encoding:'utf8'}).stdout,'','HTP source must be clean for exact-head evidence')
  const manifestRaw=readFileSync(join(bundle,'manifest.json'));assert.equal(sha(manifestRaw),'2491686040291c370cae4c1aa19d536c22c3ce084b6257c1ce13eea0a33112ae')
  const manifest=JSON.parse(manifestRaw);for(const e of manifest.files){const b=readFileSync(join(bundle,e.path));assert.equal(b.length,e.bytes);assert.equal(sha(b),e.sha256)}
  evidence.bundle_sha256=sha(manifestRaw);note('pinned bundle 61/61')
@@ -124,7 +127,7 @@ try {
   for(const [local,upstream] of [['registry.json','registry-candidate.json'],['schema.json','schema-candidate.json']])assert.equal(sha(readFileSync(new URL('./prototype/'+local,import.meta.url))),sha(readFileSync(join(bundle,upstream))))
   sql(readFileSync(new URL('./prototype/install.sql',import.meta.url),'utf8'));prototypeActive=true
   assert.equal(sql("select bool_and(not has_schema_privilege(rolname,'s14_disposable','usage') and not has_table_privilege(rolname,'s14_disposable.validated','insert')) from pg_roles where rolname in ('anon','authenticated');"),'t');note('prototype private attestation ACLs deny API roles')
-  evidence.prototype={validator_sha256:sha(readFileSync(new URL('./prototype/validate.mjs',import.meta.url))),bridge_sha256:sha(readFileSync(new URL('./prototype/install.sql',import.meta.url))),registry_sha256:sha(readFileSync(new URL('./prototype/registry.json',import.meta.url))),schema_sha256:sha(readFileSync(new URL('./prototype/schema.json',import.meta.url))),url_profile_sha256:sha(readFileSync(new URL('./prototype/url-cases.json',import.meta.url))),attestation:'private exact raw bytes; independently validated by receiver Node; not native SQL semantics'}
+  evidence.prototype={validator_sha256:sourceHashes['prototype/validate.mjs'],bridge_sha256:sourceHashes['prototype/install.sql'],registry_sha256:sha(readFileSync(new URL('./prototype/registry.json',import.meta.url))),schema_sha256:sha(readFileSync(new URL('./prototype/schema.json',import.meta.url))),url_profile_sha256:sha(readFileSync(new URL('./prototype/url-cases.json',import.meta.url))),attestation:'private exact raw bytes; independently validated by receiver Node; not native SQL semantics'}
   let accepted=0,rejected=0,workerDenied=0
   for(const e of manifest.files.filter(e=>/^(v4-candidate-|invalid-)/.test(e.path))){
    reset();const raw=readFileSync(join(bundle,e.path),'utf8')
@@ -141,7 +144,7 @@ try {
   }
   note('prototype independent semantic positives/negatives both authenticated paths',{accepted_owner:accepted,accepted_worker:accepted-workerDenied,binding_denied_worker:workerDenied,rejected_both:rejected})
   const complete=readFileSync(join(bundle,'v4-candidate-complete.json'),'utf8'),base=JSON.parse(complete)
-  const mutations=[['forged scalar',r=>r.policy_guidance.candidate.records[0].outcome='advisory_not_triggered'],['source mismatch',r=>r.pages[0].words+=1000],['omitted state',r=>r.policy_guidance.candidate.coverage[0].outcomes={advisory_triggered:999}],['manifest population',r=>r.policy_guidance.manifest[0].candidates.pop()],['observation fact',r=>r.policy_guidance.candidate.records.find(x=>x.observed_fact!==undefined).observed_fact='forged'],['policy duration',r=>r.request.max_duration_seconds++],['unknown record key',r=>r.policy_guidance.candidate.records[0].forged=true],['A-label URL',r=>r.pages[0].links[0].url='https://xn--a.example/'],['unknown schema',r=>r.schema_version=5]]
+  const mutations=[['forged scalar',r=>r.policy_guidance.candidate.records[0].outcome='advisory_not_triggered'],['source mismatch',r=>r.pages[0].words+=1000],['omitted state',r=>r.policy_guidance.candidate.coverage[0].outcomes={advisory_triggered:999}],['manifest population',r=>r.policy_guidance.manifest[0].candidates.pop()],['observation fact',r=>r.policy_guidance.candidate.records.find(x=>x.observed_fact!==undefined).observed_fact='forged'],['policy duration',r=>r.request.max_duration_seconds++],['unknown record key',r=>r.policy_guidance.candidate.records[0].forged=true],['A-label URL',r=>r.pages[0].links[0].url='https://xn--a.example/'],['unknown schema',r=>r.schema_version=5],['inherited schema key',r=>Object.defineProperty(r.pages[0],'__proto__',{value:{forged:true},enumerable:true})],['policy string path bound',r=>r.findings[0].details.policy_canonical_json='x'.repeat(16385)],['rebound empty seed query',r=>{r.request.url+='?';const p=JSON.parse(r.policy_guidance.candidate.policy_canonical_json);p.collection.seed_url=r.request.url;r.policy_guidance.candidate.policy_canonical_json=JSON.stringify(p);r.policy_guidance.candidate.policy_digest='sha256:'+sha(r.policy_guidance.candidate.policy_canonical_json);for(const rec of r.policy_guidance.candidate.records)rec.policy_ref=r.policy_guidance.candidate.policy_digest}]]
   for(const [name,mutate] of mutations){reset();const r=structuredClone(base);mutate(r);const raw=JSON.stringify(r);deny(await worker(raw));deny(await imported(raw,ownerJwt));assert.equal(count(),0);note(`prototype mutation ${name}`)}
   reset();receipt(await imported(complete,ownerJwt),complete);receipt(await worker(complete),complete);assert.equal(sql('select ingestion_source from public.seosmith_audits;'),'import')
   sql('update public.seosmith_bindings set enabled=false;');deny(await worker(complete));sql('update public.seosmith_bindings set enabled=true;');note('prototype import-first no provenance upgrade and revoked retry')
@@ -160,7 +163,12 @@ try {
  evidence.status='pass';evidence.limitations=['Synthetic locally signed RSA identities; no GoTrue sign-in flow','Pinned receiver migration subset, not whole HTP deployment',prototypeActive?'Schema4 positive acceptance only through independent Node validator/private test attestation; not a native SQL production validator':'Schema4 is rejected, not accepted; complete semantic validator and summary/display remain required','URL candidate tests separate; no production URL admission change']
 } catch(e) {evidence.status='fail';evidence.error=String(e);throw e}
 finally {
- const cleanupErrors=[]
+ const cleanupErrors=[],sourceErrors=[]
+ for(const [path,digest] of Object.entries(sourceHashes)){if(sha(readFileSync(new URL(path,import.meta.url)))!==digest)sourceErrors.push('source changed during run: '+path)}
+ if(git(root)!==evidence.htp_head)sourceErrors.push('source HEAD changed during run')
+ if(sha(readFileSync(join(root,'target/debug/htp-api')))!==evidence.api_binary_sha256)sourceErrors.push('API binary changed during run')
+ try{const pinned=JSON.parse(readFileSync(join(bundle,'manifest.json')));for(const e of pinned.files){const b=readFileSync(join(bundle,e.path));assert.equal(b.length,e.bytes);assert.equal(sha(b),e.sha256)}assert.equal(sha(readFileSync(join(bundle,'manifest.json'))),evidence.bundle_sha256)}catch{sourceErrors.push('producer bundle changed during run')}
+
  if(api&&api.exitCode===null&&api.signalCode===null){
   const exited=new Promise(r=>api.once('exit',r));api.kill('SIGTERM');await Promise.race([exited,delay(2000)])
   if(api.exitCode===null&&api.signalCode===null){api.kill('SIGKILL');await Promise.race([exited,delay(2000)])}
@@ -174,7 +182,7 @@ finally {
   evidence.container_cleanup.push({name:c,remove_status:removed.status,exists_status:exists.status})
   if(exists.status!==1)cleanupErrors.push(`container absence unverified: ${c}`)
  }
- evidence.cleaned_up=cleanupErrors.length===0;evidence.cleanup_errors=cleanupErrors
- if(cleanupErrors.length)evidence.status='fail';writeFileSync(output,JSON.stringify(evidence,null,2)+'\n');rmSync(work,{recursive:true,force:true});console.log(`Evidence ${output} (${evidence.status})`)
- assert.equal(cleanupErrors.length,0,cleanupErrors.join('; '))
+ evidence.cleaned_up=cleanupErrors.length===0;evidence.cleanup_errors=cleanupErrors;evidence.source_stable=sourceErrors.length===0;evidence.source_errors=sourceErrors
+ if(cleanupErrors.length||sourceErrors.length)evidence.status='fail';writeFileSync(output,JSON.stringify(evidence,null,2)+'\n');rmSync(work,{recursive:true,force:true});console.log(`Evidence ${output} (${evidence.status})`)
+ assert.equal(cleanupErrors.length+sourceErrors.length,0,[...cleanupErrors,...sourceErrors].join('; '))
 }

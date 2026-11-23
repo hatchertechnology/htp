@@ -26,11 +26,11 @@ function structure(s,v){
  if(Array.isArray(v)){if(s.minItems!==undefined)need(v.length>=s.minItems,'minItems');if(s.maxItems!==undefined)need(v.length<=s.maxItems,'maxItems');for(const [i,x] of v.entries())structure(s.prefixItems?.[i]??s.items??true,x)}
  else if(v&&typeof v==='object'){
   for(const k of s.required??[])need(Object.hasOwn(v,k),'schema required '+k)
-  for(const [k,x] of Object.entries(v))structure(s.properties?.[k]??s.additionalProperties??true,x)
+  for(const [k,x] of Object.entries(v))structure(Object.hasOwn(s.properties??{},k)?s.properties[k]:(s.additionalProperties??true),x)
  }
 }
 function strings(v,path=[]){
- if(typeof v==='string')need(bytes(v)<=(path.at(-1)==='policy_canonical_json'?65536:16384),'string byte bound')
+ if(typeof v==='string')need(bytes(v)<=(path.length===3&&path[0]==='policy_guidance'&&path[1]==='candidate'&&path[2]==='policy_canonical_json'?65536:16384),'string byte bound')
  else if(Array.isArray(v))for(const x of v)strings(x,path)
  else if(v&&typeof v==='object')for(const [k,x] of Object.entries(v)){need(bytes(k)<=16384,'key bytes');strings(x,[...path,k])}
 }
@@ -77,7 +77,7 @@ export function validate(raw){
  const req=r.request;closed(req,['request_id','website_id','binding_generation','url','max_pages','max_duration_seconds','delay_ms','check_external_links','max_resources'])
  for(const k of ['request_id','website_id'])need(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(req[k]),'UUID')
  need(uint(req.binding_generation)&&uint(req.max_pages,20000)&&req.max_pages>=1&&uint(req.max_resources,20000)&&uint(req.max_duration_seconds,7200)&&req.max_duration_seconds>=10&&uint(req.delay_ms,60000)&&req.delay_ms>=1000&&typeof req.check_external_links==='boolean','request bounds')
- const seed=admit(req.url);need(!seed.port&&!seed.search,'seed');const scoped=s=>{const u=admit(s);return u.hostname===seed.hostname&&!u.port}
+ const seed=admit(req.url);need(!seed.port&&!req.url.includes('?'),'seed');const scoped=s=>{const u=admit(s);return u.hostname===seed.hostname&&!u.port}
  const g=r.policy_guidance;closed(g,['version','config','catalog','candidate','manifest']);need(g.version==='s14-wire-1','wire version');eq(g.catalog,registry.catalog,'fixed catalog')
  const policy=g.config;closed(policy,['title_min','title_max','description_min','description_max','words_min','links_max','require_indexable','forbid_redirects'])
  for(const [k,v] of Object.entries(policy))need(['require_indexable','forbid_redirects'].includes(k)?typeof v==='boolean':uint(v,1000000),'policy types')

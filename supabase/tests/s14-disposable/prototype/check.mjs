@@ -17,6 +17,17 @@ for(const mutate of [r=>r.pages[0].words=100000,r=>r.policy_guidance.candidate.r
  const r=structuredClone(base);mutate(r);assert.throws(()=>validate(JSON.stringify(r)));mutations++
 }
 for(const raw of [JSON.stringify(base).replace('"schema_version":4','"schema_version":4.0'),JSON.stringify(base).replace('"schema_version":4','"schema_version":4e0'),JSON.stringify(base).replace('"schema_version":4','"schema_version":4,"schema_versio\\u006e":4'),JSON.stringify(base).replace('"title":','"title":"\\ud800","title":')]){assert.throws(()=>validate(raw));mutations++}
+for(const field of ['constructor','__proto__','toString']){
+ const r=structuredClone(base);Object.defineProperty(r.pages[0],field,{value:{forged:true},enumerable:true});assert.throws(()=>validate(JSON.stringify(r)));mutations++
+ const link=structuredClone(base);Object.defineProperty(link.pages[0].links[0],field,{value:{forged:true},enumerable:true});assert.throws(()=>validate(JSON.stringify(link)));mutations++
+}
+for(const location of ['details','structured']){
+ const r=structuredClone(base)
+ if(location==='details')r.findings[0].details.policy_canonical_json='x'.repeat(16385)
+ else r.pages[0].structured_data.push({format:'json_ld',data:{policy_canonical_json:'x'.repeat(16385)},error:null})
+ assert.throws(()=>validate(JSON.stringify(r)));mutations++
+}
+const query=structuredClone(base);query.request.url+='?';let qp=JSON.parse(query.policy_guidance.candidate.policy_canonical_json);qp.collection.seed_url=query.request.url;query.policy_guidance.candidate.policy_canonical_json=JSON.stringify(qp);query.policy_guidance.candidate.policy_digest='sha256:'+sha(query.policy_guidance.candidate.policy_canonical_json);for(const rec of query.policy_guidance.candidate.records)rec.policy_ref=query.policy_guidance.candidate.policy_digest;assert.throws(()=>validate(JSON.stringify(query)));mutations++
 const omitted=JSON.parse(readFileSync(join(dir,'v4-candidate-edge-omitted.json'),'utf8'))
 const row=omitted.policy_guidance.candidate.coverage.find(c=>c.rule_id==='external_link');assert.ok(row.omitted>0);const old=Object.keys(row.outcomes).find(k=>k!=='observed');assert.ok(old);row.outcomes[old]--;row.outcomes.observed=(row.outcomes.observed??0)+1;if(row.outcomes[old]===0)delete row.outcomes[old];assert.throws(()=>validate(JSON.stringify(omitted)));mutations++
 console.log(JSON.stringify({node:process.version,good,bad,mutations,manifest:sha(manifest)}))

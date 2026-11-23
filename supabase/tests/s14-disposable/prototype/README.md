@@ -38,7 +38,7 @@ URL-normalization report (which includes a valid IDN) is an explicit **profile
 rejection**, despite its original candidate manifest saying accept. This overlay
 is intentional and reported; original fixture bytes/manifests are unchanged.
 27 other pinned positives accept semantically, and 20 original negatives plus
-that profile exclusion reject. Unit checks add 18 distinct mutations and all42
+that profile exclusion reject. Unit checks add 27 distinct mutations and all42
 URL cases, independently run on Node22.23.1 and26.11.1.
 
 ## Authenticated test bridge and trust boundary
@@ -66,7 +66,7 @@ its cache lookup as native SQL rule-validation performance.
 The authenticated run checks27 owner-import positives and25 worker positives
 (generation0/2 are denied for workers), exact retry/receipts/original downloads,
 independent derived summary counts and omitted totals, owner/anonymous denials,
-whitespace conflicts, 21 both-path semantic/profile denials, nine extra malformed
+whitespace conflicts, 21 both-path semantic/profile denials, 12 extra malformed
 or source/policy/omission mutations, import-first no provenance upgrade, revoked
 retry and schema4 rename isolation. Legacy/v2 acceptance/reads are repeated after
 installing the bridge. Direct RPC with new unattested raw bytes denies. Production
@@ -79,3 +79,14 @@ full native PG/API budget measurements; history/cache/UI/MCP projections and H04
 truthful display; lifecycle enablement and future gated durable producer behavior.
 This finite prototype does not freeze wire4, advertise support, complete S14/H04,
 or authorize production writes/rollout.
+
+Successor review fixes: closed-schema property lookup uses Object.hasOwn so
+constructor/__proto__/toString never resolve inherited schema properties; the
+65536-byte string exception is restricted to exactly
+policy_guidance.candidate.policy_canonical_json; a seed containing any literal
+query delimiter (even empty ?) rejects despite resealed policy hashes. The unit
+corpus includes all three findings and the authenticated run includes reachable
+negatives for each. Earlier51ac development runs mixed source revisions and are
+superseded. The runner now requires a clean checkout, snapshots source inputs
+at startup and fails evidence if code/assets/HEAD/API binary or pinned bundle
+change during a run, separately from resource cleanup status.
