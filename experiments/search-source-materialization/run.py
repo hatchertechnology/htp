@@ -42,6 +42,8 @@ def main():
    time.sleep(1)
   time.sleep(3)  # Image bootstrap briefly restarts PostgreSQL after its first readiness.
   psql((ROOT/'fixture.sql').read_text())
+  from protocol_test import exercise
+  exercise(psql, NAME)
   assert bounded_read(io.BytesIO(b'x'*LIMIT))==b'x'*LIMIT
   try: bounded_read(io.BytesIO(b'x'*(LIMIT+1))); raise AssertionError('overlimit')
   except ValueError: pass
@@ -52,7 +54,9 @@ def main():
    data=raw(report(n,width,escape)); start=time.perf_counter(); accepted=bounded_read(io.BytesIO(data)); doc=parse(accepted); parse_ms=(time.perf_counter()-start)*1000
    # COPY line transports the exact accepted source; text COPY needs escaping.
    copy=accepted.decode().replace('\\','\\\\').replace('\t','\\t').replace('\n','\\n').replace('\r','\\r')
-   sql="create temp table incoming(raw text); copy incoming from stdin;\n"+copy+"\n\\.\nselect clock_timestamp(); select ingest("+str(ident)+",raw) from incoming; select clock_timestamp();"
+   operation=("complete_job(105,'00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000010','00000000-0000-4000-8000-000000000020','10000000-0000-4000-8000-000000000105',2,raw)" if ident==2 else "ingest("+str(ident)+",raw)")
+   sql="create temp table incoming(raw text); copy incoming from stdin;\n"+copy+"\n\\.\nselect clock_timestamp(); select "+operation+" from incoming; select clock_timestamp();"
+   if ident==2: sql+=" select "+operation+" from incoming;"
    start=time.perf_counter(); result=psql(sql).splitlines(); wall=(time.perf_counter()-start)*1000
    print('ingest',ident,'rows',n,'source_bytes',len(data),'read_parse_ms',round(parse_ms,2),'psql_wall_ms',round(wall,2),'db_timestamps',result,flush=True)
    count=int(psql(f'select count(*) from projected where source_id={ident}')); assert count==len(doc['queries']['rows'])
@@ -95,4 +99,6 @@ def main():
   print('boundary, malformed, incomplete, changed, row-limit and rollback checks passed',flush=True)
  finally:
   subprocess.run(['podman','rm','-f',NAME],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+  assert subprocess.run(['podman','container','exists',NAME]).returncode != 0, 'fixture container remains'
+  print('cleanup verified:',NAME,flush=True)
 if __name__=='__main__': main()
