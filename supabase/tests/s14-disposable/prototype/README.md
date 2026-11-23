@@ -97,3 +97,9 @@ finally before evidence emission. Missing/unreadable source checks cannot skip
 teardown. --fail-source-check injects an actual ENOENT source read after all
 services start, expects failed/source_stable:false evidence, and independently
 checks containers absent, gateway closed and API PID gone.
+
+The harness uses a fresh HTTP connection per API request and captures early auth
+responses while the server may stop reading a large unauthorized body. It does
+not retry or replay mutating requests. An earlier Node22 fetch keepalive run
+ended with EPIPE during an unauthorized large import; that failed artifact is
+retained and is not counted as a semantic success.

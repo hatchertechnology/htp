@@ -38,8 +38,19 @@ function jwt(subject,extra={}){const b=x=>Buffer.from(JSON.stringify(x)).toStrin
 let gatewayUrl,apiUrl
 async function call(path,{body,bearer,key:idem,method}={}){
  const headers={};if(body!==undefined)headers['content-type']='application/json';if(bearer)headers.authorization=`Bearer ${bearer}`;if(idem)headers['idempotency-key']=idem
- const r=await fetch(apiUrl+path,{method:method??(body===undefined?'GET':'POST'),headers,body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(30000)})
- return {status:r.status,body:await r.text(),cache:r.headers.get('cache-control')}
+ // Dedicated connection: preserve early auth responses even if the server stops
+ // reading a large unauthorized body. No automatic retries or request replays.
+ return new Promise((resolve,reject)=>{
+  let responding=false
+  const req=proxyRequest(apiUrl+path,{method:method??(body===undefined?'GET':'POST'),headers:{...headers,connection:'close'},agent:false},res=>{
+   responding=true;const chunks=[]
+   res.on('data',chunk=>chunks.push(chunk));res.on('error',reject)
+   res.on('end',()=>resolve({status:res.statusCode,body:Buffer.concat(chunks).toString('utf8'),cache:res.headers['cache-control']??null}))
+  })
+  req.setTimeout(30000,()=>req.destroy(new Error('HTTP request timeout')))
+  req.on('error',error=>{if(!responding)reject(error)})
+  req.end(body===undefined?undefined:JSON.stringify(body))
+ })
 }
 async function worker(raw,options={}){const id=JSON.parse(raw).request.request_id;return call('/integrations/seosmith/audits',{body:{delivery_id:id,sha256:options.hash??sha(raw),report_json:raw},bearer:options.token??token,key:options.key??id})}
 async function imported(raw,bearer){return call(`/websites/${site}/seo/audits/import`,{body:{report_json:raw},bearer})}
