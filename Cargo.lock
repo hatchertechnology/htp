@@ -619,6 +619,7 @@ dependencies = [
  "chrono",
  "form_urlencoded",
  "futures-util",
+ "htp-s14-receiver",
  "htp-shared",
  "jsonwebtoken",
  "reqwest",
@@ -645,6 +646,16 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "htp-s14-receiver"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "url",
 ]
 
 [[package]]

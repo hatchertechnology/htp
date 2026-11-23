@@ -1,0 +1,16 @@
+//! Phase-one receiver skeleton. Inspection is not semantic validation or admission.
+//! No proof writer, DB adapter, capability, or acceptance authority is implemented.
+pub mod budget;
+mod raw;
+pub mod roles;
+mod shape;
+
+pub use shape::{
+    InspectedCandidate, InspectionError, ValidatedS14, admitted_url, inspect,
+    validate_for_admission,
+};
+/// Existing decoded report cap, not an invented lower skeleton limit.
+pub const MAX_REPORT_BYTES: usize = 4_952_756;
+pub const MAX_DEPTH: usize = 64;
+pub const MAX_STRING_BYTES: usize = 16_384;
+pub const MAX_POLICY_BYTES: usize = 65_536;

@@ -1,0 +1,69 @@
+# Worker-only S14 receiver skeleton — phase one
+
+This isolated implementation is deliberately incomplete and cannot admit4. It is
+not a frozen candidate, production receiver, native privilege proof or deployment.
+The experimental POST route in apps/api/src/s14_worker.rs is unconditionally
+unavailable and does not poll/decode the body. No env setting, DB gate, proof
+writer, commit adapter, owner import, direct schema4 RPC, migration or capability
+advertisement is added. Existing deployed contracts are unchanged.
+
+The receiver-owned crate checks exact raw byte cap, UTF-8/JSON syntax, decoded
+unique keys,64-container depth, string bounds (64KiB only at the exact embedded
+policy path), typed metadata/unsigned integer spellings, bound canonical policy,
+request bounds and the chosen URL profile. It uses bounded sequence decoders and
+retains opaque source as RawValue, including legal numbers beyond f64, without
+applying a global count/status key heuristic. Fixture bytes are hashed/pinned.
+
+`inspect` returns only InspectedCandidate. It intentionally does NOT certify
+page-field/source completeness, registered catalog equality, record predicates/
+facts, source pointers, scope/entity/manifest digests, omitted-state reconstruction,
+coverage or compatibility projections. Some source fields are ignored in this
+inspection phase. `validate_for_admission` always returns
+SemanticValidationNotImplemented after inspection. ValidatedS14 has no public
+constructor; nothing can issue a proof or acceptance receipt. Independent full
+receiver semantics and raw typed-path coverage are the next implementation phase.
+
+The role/deadline modules are standalone decision models, not SQL grants, RLS,
+triggers, session pinning or measured cancellation. They model current worker/
+session requirements, revoked-validator original receipts, default-off new rows,
+writer/operator separation and remaining global time. No native DB is installed
+or contacted by this phase's tests.
+
+## Sol r2 findings incorporated before candidate review
+
+Review: coordination/reviews/wave1-s14-worker-api-r2-sol-9aeb02fa-458e5020.md.
+
+1. Grants alone do not establish access for new nonowner NOBYPASSRLS owners. The
+   role model denies when either the SQL grant or explicit RLS row access is
+   absent. The next DB phase needs this effective table/role/operation matrix:
+
+| Existing/new RLS table | New NOLOGIN execution roles requiring explicit policy | Operations to qualify |
+| --- | --- | --- |
+| websites/bindings | guard owner; proof owner for bounded context reads if used | SELECT visibility; guard row-lock access with needed column UPDATE privilege and matching policies; no exposed UPDATE routine |
+| seosmith_audits | commit owner | SELECT for authenticated UUID/conflict lookup; INSERT restricted to worker4 + trigger-bound provenance; no UPDATE/DELETE |
+| private pending proofs | proof owner and commit owner | bounded SELECT/INSERT; commit DELETE consumption; no API direct DML |
+| private gate/revisions | proof/commit/guard owners as needed | SELECT/guard lock only; operator owns activation/revocation |
+
+Policies must target only new NOLOGIN owners, preserving owner/legacy/service1/2
+behavior. Do not add BYPASSRLS, table ownership or auth/service memberships to API
+roles to make tests pass. Effective inherited/PUBLIC/default ACLs and row policies
+need real native tests; this matrix and Boolean model are not proof they work.
+
+2. A session lock bounds ordinary contention only while the backend lives. On
+   loss it can release before Rust CPU stops, allowing a second process to start.
+   The model fences commit when the original session is lost. Cancellation and
+   lost-session/second-process races remain unimplemented/unqualified. Initial
+   runtime scope is one S14-serving instance; no global<=1 validator or HA claim
+   across disconnect is made. Do not release the local permit just because a
+   future was dropped. Shared slot acquisition/release, SQL cancellation and
+   retained CPU occupancy require later controlled native tests.
+
+## Next bounded phases (not implemented)
+
+Complete independent receiver semantic equality against a successor consistent
+URL bundle; then implement static private role/RLS/proof/commit SQL and session/
+body/gate adapters in a disposable native DB. Retain default-off API/operator DB
+admission, concurrency1/queue0 and reserved cleanup budget. Implement only one
+owned stored detail path; broad owner/history/UI/lifecycle and producer emission
+stay outside scope. No production migration version is reserved. No push or gate
+activation is authorized by this skeleton.
