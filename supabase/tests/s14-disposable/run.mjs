@@ -56,6 +56,18 @@ async function worker(raw,options={}){const id=JSON.parse(raw).request.request_i
 async function imported(raw,bearer){return call(`/websites/${site}/seo/audits/import`,{body:{report_json:raw},bearer})}
 function receipt(response,raw){assert.equal(response.status,200,response.body);const id=JSON.parse(raw).request.request_id;assert.deepEqual(JSON.parse(response.body),{delivery_id:id,sha256:sha(raw),accepted:true});assert.equal(response.cache,'no-store')}
 function deny(response){assert.ok(response.status>=400&&response.status<500,`${response.status} ${response.body}`);assert.ok(!response.body.includes('"accepted":true'))}
+async function anonymousImportDenied(raw){
+ const before=count()
+ try{deny(await imported(raw))}catch(error){
+  // Actual HTP middleware rejects before reading this maximum-sized anonymous
+  // body; TCP may reset before an HTTP response. This is explicitly not a401.
+  if(error.code!=='EPIPE'||Buffer.byteLength(raw)!==4952756)throw error
+  evidence.early_transport_denials??=[]
+  evidence.early_transport_denials.push({actor:'anonymous',report_bytes:4952756,error:'EPIPE',http_status:null,no_accepted_receipt:true,audit_rows_unchanged:count()===before})
+  console.log('OBSERVED anonymous exact-cap transport denial EPIPE (no HTTP status)')
+ }
+ assert.equal(count(),before,'anonymous import must not store an audit')
+}
 const count=()=>Number(sql('select count(*) from public.seosmith_audits;'))
 function reset(){sql('truncate public.seosmith_audits cascade;')}
 try {
@@ -128,7 +140,7 @@ try {
   const directImport=await rpc('import_seosmith_audit',{p_website_id:site,p_report_json:raw},ownerJwt);assert.equal(directImport.status,200,directImport.body);assert.equal(count(),1)
   const detail=await call(`/websites/${site}/seo/audits/${r.request.request_id}`,{bearer:ownerJwt});assert.equal(detail.status,200,detail.body);assert.equal(JSON.parse(detail.body).report_json,raw)
   for(const who of [otherJwt,undefined])deny(await call(`/websites/${site}/seo/audits/${r.request.request_id}`,{bearer:who}))
-  deny(await imported(raw,otherJwt));deny(await imported(raw));deny(await worker(raw+' '));deny(await worker(raw,{hash:'0'.repeat(64)}));deny(await worker(raw,{key:randomUUID()}));deny(await worker(raw,{token:randomBytes(32).toString('hex')}));assert.equal(count(),1)
+  deny(await imported(raw,otherJwt));await anonymousImportDenied(raw);deny(await worker(raw+' '));deny(await worker(raw,{hash:'0'.repeat(64)}));deny(await worker(raw,{key:randomUUID()}));deny(await worker(raw,{token:randomBytes(32).toString('hex')}));assert.equal(count(),1)
   assert.equal(sql('select sha256 from public.seosmith_audits;'),sha(raw));note(`${label} worker/retry/import/read/negatives`)
   reset();receipt(await imported(raw,ownerJwt),raw);receipt(await worker(raw),raw);assert.equal(sql('select ingestion_source from public.seosmith_audits;'),'import');assert.equal(count(),1)
   sql('update public.seosmith_bindings set enabled=false;');deny(await worker(raw));sql('update public.seosmith_bindings set enabled=true;');note(`${label} import-first provenance and disabled retry`)
@@ -150,7 +162,7 @@ try {
    receipt(await imported(raw,ownerJwt),raw);assert.equal(count(),1)
    const read=await call(`/websites/${site}/seo/audits/${report.request.request_id}`,{bearer:ownerJwt});assert.equal(read.status,200,read.body);const saved=JSON.parse(read.body)
    assert.equal(saved.report_json,raw);assert.equal(saved.summary.summary_version,5);assert.deepEqual(saved.summary,validate(raw).summary)
-   deny(await imported(raw,otherJwt));deny(await imported(raw));deny(await call(`/websites/${site}/seo/audits/${report.request.request_id}`,{bearer:otherJwt}))
+   deny(await imported(raw,otherJwt));await anonymousImportDenied(raw);deny(await call(`/websites/${site}/seo/audits/${report.request.request_id}`,{bearer:otherJwt}))
    const whitespace=raw+' ';if(Buffer.byteLength(whitespace)<=4952756){deny(await imported(whitespace,ownerJwt));if(report.request.binding_generation===1)deny(await worker(whitespace))}
    assert.equal(count(),1);accepted++
   }

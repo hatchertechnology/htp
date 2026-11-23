@@ -103,3 +103,11 @@ responses while the server may stop reading a large unauthorized body. It does
 not retry or replay mutating requests. An earlier Node22 fetch keepalive run
 ended with EPIPE during an unauthorized large import; that failed artifact is
 retained and is not counted as a semantic success.
+
+Actual API repro confirmed Node22 fetch AND node:http return EPIPE for a
+4,952,756-byte anonymous import, while1KiB/100KiB/1MiB return401; the backend
+received zero calls. The full run therefore records only this exact-cap
+anonymous EPIPE as an explicit transport denial with no HTTP status, no accepted
+receipt and independently unchanged audit row count. It is NOT counted as401.
+Every other transport error, including authenticated errors, remains fatal;
+no request is retried. The failed bc25f53 run is retained.
