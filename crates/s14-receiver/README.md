@@ -67,3 +67,18 @@ admission, concurrency1/queue0 and reserved cleanup budget. Implement only one
 owned stored detail path; broad owner/history/UI/lifecycle and producer emission
 stay outside scope. No production migration version is reserved. No push or gate
 activation is authorized by this skeleton.
+
+### Local consistency experiment
+
+`check_consistency` compares the embedded candidate catalog and manifest rule metadata
+with the pinned registry, and counts retained records per rule against the manifest's
+claimed candidate count. It checks eligibility, attempt and outcome distributions only
+when that rule has no omissions. These are consistency checks on report claims: manifest
+candidates, omitted counts and retained record predicates are **not** reconstructed from
+pages. Unknown-reason distributions, completeness, omission reasons, record identities,
+locators, observed facts, source scope and manifest digests are not verified. Policy
+canonical bytes and digest remain independently reconstructed by `inspect` from request,
+config and version fields, but the config's provenance is not independently established.
+The consistency function materializes JSON and does not preserve opaque out-of-range
+numbers or establish resource/cancellation qualification. It is local test evidence,
+not an admission path; `validate_for_admission` remains unconditionally closed.

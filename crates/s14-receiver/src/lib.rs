@@ -2,9 +2,11 @@
 //! No proof writer, DB adapter, capability, or acceptance authority is implemented.
 pub mod budget;
 mod raw;
+mod reconstruction;
 pub mod roles;
 mod shape;
 
+pub use reconstruction::{ConsistencyEvidence, check_consistency};
 pub use shape::{
     InspectedCandidate, InspectionError, ValidatedS14, admitted_url, inspect,
     validate_for_admission,

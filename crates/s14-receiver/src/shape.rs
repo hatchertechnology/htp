@@ -18,6 +18,7 @@ pub enum InspectionError {
     Url,
     Policy,
     SemanticValidationNotImplemented,
+    SemanticMismatch,
 }
 impl fmt::Display for InspectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
