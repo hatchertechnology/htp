@@ -1,6 +1,6 @@
 //! Offline source scope, manifest digest, and interval binding checks.
 use crate::{InspectionError as E, inspect};
-use serde_json::Value;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{fmt::Write, time::Instant};
 
@@ -10,10 +10,41 @@ fn digest(s: &str) -> String {
 fn tagged(out: &mut String, key: &str, value: &str) {
     writeln!(out, "{key}={}:{}", value.len(), value).expect("String writes cannot fail");
 }
-fn str_field<'a>(v: &'a Value, field: &str) -> Result<&'a str, E> {
-    v.get(field)
-        .and_then(Value::as_str)
-        .ok_or(E::SemanticMismatch)
+#[derive(Deserialize)]
+struct BindingReport {
+    request: BindingRequest,
+    policy_guidance: BindingGuidance,
+    started_at: String,
+    finished_at: String,
+}
+#[derive(Deserialize)]
+struct BindingRequest {
+    website_id: String,
+    binding_generation: u64,
+}
+#[derive(Deserialize)]
+struct BindingGuidance {
+    candidate: BindingCandidate,
+    manifest: Vec<ManifestRow>,
+}
+#[derive(Deserialize)]
+struct BindingCandidate {
+    scope_digest: String,
+    manifest_digest: String,
+    observed_at: BindingInterval,
+}
+#[derive(Deserialize)]
+struct BindingInterval {
+    started_at: String,
+    finished_at: String,
+}
+#[derive(Deserialize)]
+struct ManifestRow {
+    category: String,
+    rule_id: String,
+    rule_version: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    expected_pointer: Option<String>,
 }
 
 fn number(b: &[u8]) -> Result<u32, E> {
@@ -115,36 +146,31 @@ fn timestamp(timestamp_text: &str) -> Result<(i64, String), E> {
 /// Returns an inspection error or a mismatch in the checked bindings.
 pub fn check_source_bindings(input: &[u8], deadline: Instant) -> Result<(), E> {
     inspect(input, deadline)?;
-    let v: Value = serde_json::from_slice(input).map_err(|_| E::Shape)?;
-    let request = &v["request"];
-    let g = &v["policy_guidance"];
-    let c = &g["candidate"];
-    let website = str_field(request, "website_id")?;
-    let generation = request["binding_generation"]
-        .as_u64()
-        .ok_or(E::SemanticMismatch)?
-        .to_string();
+    let v: BindingReport = serde_json::from_slice(input).map_err(|_| E::Shape)?;
+    let c = &v.policy_guidance.candidate;
     let mut scope = String::from("seosmith-scope-v1\n");
-    tagged(&mut scope, "website_id", website);
-    tagged(&mut scope, "binding_generation", &generation);
-    if str_field(c, "scope_digest")? != digest(&scope) {
+    tagged(&mut scope, "website_id", &v.request.website_id);
+    tagged(
+        &mut scope,
+        "binding_generation",
+        &v.request.binding_generation.to_string(),
+    );
+    if c.scope_digest != digest(&scope) {
         return Err(E::SemanticMismatch);
     }
-    let manifest = g["manifest"].as_array().ok_or(E::SemanticMismatch)?;
-    let mut rows = Vec::with_capacity(manifest.len());
-    for r in manifest {
-        let pointer = match r.get("expected_pointer") {
-            Some(Value::Null) => None,
-            Some(Value::String(s)) => Some(s.as_str()),
-            _ => return Err(E::SemanticMismatch),
-        };
-        rows.push((
-            str_field(r, "category")?,
-            str_field(r, "rule_id")?,
-            str_field(r, "rule_version")?,
-            pointer,
-        ));
-    }
+    let mut rows: Vec<_> = v
+        .policy_guidance
+        .manifest
+        .iter()
+        .map(|r| {
+            (
+                r.category.as_str(),
+                r.rule_id.as_str(),
+                r.rule_version.as_str(),
+                r.expected_pointer.as_deref(),
+            )
+        })
+        .collect();
     rows.sort_unstable();
     let mut encoded = format!("seosmith-manifest-v1\nrows={}\n", rows.len());
     for (category, rule, version, pointer) in rows {
@@ -159,13 +185,13 @@ pub fn check_source_bindings(input: &[u8], deadline: Instant) -> Result<(), E> {
         tagged(&mut encoded, "expected", pointer.unwrap_or(""));
     }
     encoded.push_str("end\n");
-    if str_field(c, "manifest_digest")? != digest(&encoded) {
+    if c.manifest_digest != digest(&encoded) {
         return Err(E::SemanticMismatch);
     }
-    let start = str_field(&v, "started_at")?;
-    let end = str_field(&v, "finished_at")?;
-    if str_field(&c["observed_at"], "started_at")? != start
-        || str_field(&c["observed_at"], "finished_at")? != end
+    let start = &v.started_at;
+    let end = &v.finished_at;
+    if c.observed_at.started_at != *start
+        || c.observed_at.finished_at != *end
         || timestamp(start)? > timestamp(end)?
     {
         return Err(E::SemanticMismatch);

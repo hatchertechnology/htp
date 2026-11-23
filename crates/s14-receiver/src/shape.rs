@@ -83,7 +83,7 @@ impl<'de, T: Deserialize<'de>, const N: usize> Deserialize<'de> for Bounded<T, N
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Report {
+struct Report<'a> {
     schema_version: u8,
     engine_version: String,
     ruleset_version: String,
@@ -96,10 +96,13 @@ struct Report {
     _stop_reason: String,
     #[serde(rename = "coverage_complete")]
     _coverage_complete: bool,
-    pages: Bounded<Box<RawValue>, 40000>,
+    #[serde(borrow)]
+    pages: Bounded<&'a RawValue, 40000>,
     #[serde(rename = "findings")]
-    _findings: Bounded<Box<RawValue>, 400_000>,
-    policy_guidance: Box<RawValue>,
+    #[serde(borrow)]
+    _findings: Bounded<&'a RawValue, 400_000>,
+    #[serde(borrow)]
+    policy_guidance: &'a RawValue,
 }
 #[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -136,17 +139,20 @@ struct Policy {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Guidance {
+struct Guidance<'a> {
     version: String,
     config: Policy,
     #[serde(rename = "catalog")]
-    _catalog: Bounded<Box<RawValue>, 256>,
-    candidate: Candidate,
-    manifest: Box<RawValue>,
+    #[serde(borrow)]
+    _catalog: Bounded<&'a RawValue, 256>,
+    #[serde(borrow)]
+    candidate: Candidate<'a>,
+    #[serde(borrow)]
+    manifest: &'a RawValue,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Candidate {
+struct Candidate<'a> {
     policy_canonical_json: String,
     policy_digest: String,
     #[serde(rename = "scope_digest")]
@@ -154,8 +160,10 @@ struct Candidate {
     #[serde(rename = "manifest_digest")]
     _manifest_digest: String,
     observed_at: Interval,
-    records: Bounded<PolicyRecord, 512>,
-    coverage: Box<RawValue>,
+    #[serde(borrow)]
+    records: Bounded<PolicyRecord<'a>, 512>,
+    #[serde(borrow)]
+    coverage: &'a RawValue,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -197,7 +205,7 @@ enum RecordOutcome {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)] // These typed fields are not yet a semantic validator.
-struct PolicyRecord {
+struct PolicyRecord<'a> {
     record_id: String,
     category: Category,
     rule_id: String,
@@ -216,7 +224,8 @@ struct PolicyRecord {
     reason: Option<String>,
     context_locator: Option<String>,
     target_locator: Option<String>,
-    observed_fact: Option<Box<RawValue>>,
+    #[serde(borrow)]
+    observed_fact: Option<&'a RawValue>,
 }
 #[derive(Deserialize)]
 struct PageView {
@@ -230,7 +239,7 @@ struct UrlView {
     url: String,
 }
 
-fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, InspectionError> {
+fn parse<'a, T: Deserialize<'a>>(raw: &'a str) -> Result<T, InspectionError> {
     serde_json::from_str(raw).map_err(|_| InspectionError::Shape)
 }
 fn sha(raw: &[u8]) -> String {
@@ -362,8 +371,8 @@ pub fn inspect(input: &[u8], deadline: Instant) -> Result<InspectedCandidate, In
     {
         return Err(InspectionError::Policy);
     }
-    let manifest: Bounded<Box<RawValue>, 256> = parse(g.manifest.get())?;
-    let coverage: Bounded<Box<RawValue>, 256> = parse(g.candidate.coverage.get())?;
+    let manifest: Bounded<&RawValue, 256> = parse(g.manifest.get())?;
+    let coverage: Bounded<&RawValue, 256> = parse(g.candidate.coverage.get())?;
     if manifest.0.len() != 13
         || coverage.0.len() != 13
         || g.candidate

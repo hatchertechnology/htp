@@ -110,6 +110,4 @@ scope digest and sorted manifest-definition digest, and validates the inherited
 report interval against the bounded RFC3339 subset with full fractional ordering.
 The manifest hash deliberately excludes candidates; `check_reconstructed_rules`
 checks candidate populations separately. A matching scope digest binds report claims,
-not authenticated website ownership, FQDN, current binding or source truth. This
-check is separate from admission and has the same JSON materialization and resource
-qualification limitations as the other local checks.
+not authenticated website ownership, FQDN, current binding or source truth. Inspection retains opaque JSON as borrowed raw spans; the binding check deserializes only its typed fields and ignores opaque source values. Other reconstruction checks still materialize the complete report. This check is separate from admission and is not resource or cancellation qualified.
