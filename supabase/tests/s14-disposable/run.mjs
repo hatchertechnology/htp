@@ -21,7 +21,7 @@ const owner='00000000-0000-4000-8000-0000000000aa', other='00000000-0000-4000-80
 const site='00000000-0000-4000-8000-000000000002'
 const pgImage='public.ecr.aws/supabase/postgres:17.11.0.004'
 const restImage='public.ecr.aws/supabase/postgrest:v16.4'
-const evidence={status:'running',harness_sha256:sha(readFileSync(fileURLToPath(import.meta.url))),htp_head:git(root),producer_head:git(producer),pg_image:pgImage,postgrest_image:restImage,checks:[],migrations:[]}
+const evidence={status:'running',node:process.version,api_binary_sha256:sha(readFileSync(join(root,'target/debug/htp-api'))),harness_sha256:sha(readFileSync(fileURLToPath(import.meta.url))),htp_head:git(root),producer_head:git(producer),pg_image:pgImage,postgrest_image:restImage,checks:[],migrations:[]}
 let api, gateway
 function git(cwd){const r=spawnSync('git',['rev-parse','HEAD'],{cwd,encoding:'utf8'});assert.equal(r.status,0);return r.stdout.trim()}
 function command(args,input){const r=spawnSync('podman',args,{input,encoding:'utf8',maxBuffer:20*1024*1024});assert.equal(r.status,0,`${args[0]} failed: ${r.stderr}`);return r.stdout.trim()}
@@ -48,6 +48,7 @@ try {
  const manifestRaw=readFileSync(join(bundle,'manifest.json'));assert.equal(sha(manifestRaw),'2491686040291c370cae4c1aa19d536c22c3ce084b6257c1ce13eea0a33112ae')
  const manifest=JSON.parse(manifestRaw);for(const e of manifest.files){const b=readFileSync(join(bundle,e.path));assert.equal(b.length,e.bytes);assert.equal(sha(b),e.sha256)}
  evidence.bundle_sha256=sha(manifestRaw);note('pinned bundle 61/61')
+ evidence.image_ids={postgres:command(['image','inspect','--format','{{.Id}}',pgImage]),postgrest:command(['image','inspect','--format','{{.Id}}',restImage])}
  containers.push(pg)
  command(['run','-d','--rm','--name',pg,'--memory','3g','--shm-size','256m','--tmpfs','/var/lib/postgresql/data:rw,size=2g','-e',`POSTGRES_PASSWORD=${password}`,'-p','127.0.0.1::3000',pgImage])
  await ready(()=>{try{return sql('select 1;')==='1'}catch{return false}},'PG17')
@@ -74,6 +75,7 @@ try {
  const portServer=createServer();await new Promise(r=>portServer.listen(0,'127.0.0.1',r));const apiPort=portServer.address().port;await new Promise(r=>portServer.close(r));apiUrl=`http://127.0.0.1:${apiPort}`
  api=spawn(join(root,'target/debug/htp-api'),[],{env:{...process.env,SUPABASE_URL:gatewayUrl,SUPABASE_PUBLISHABLE_KEY:'disposable-public-key',BIND_ADDR:`127.0.0.1:${apiPort}`,HTP_ROLLOUT_LIFECYCLE:'false',HTP_ROLLOUT_SEARCH_EVIDENCE:'false'},stdio:['ignore','ignore','ignore']})
  await ready(async()=>{const r=await fetch(apiUrl+'/');return r.ok},'HTP API')
+ if(process.argv[4]==='--fail-after-startup')throw new Error('injected disposable cleanup failure')
  const ownerJwt=jwt(owner),otherJwt=jwt(other)
  // Both independent JWT verifiers must reject invalid signatures, expiration and audience.
  const ownerPath=`/websites/${site}/seo/audits`
@@ -111,8 +113,21 @@ try {
  evidence.status='pass';evidence.limitations=['Synthetic locally signed RSA identities; no GoTrue sign-in flow','Pinned receiver migration subset, not whole HTP deployment','Schema4 is rejected, not accepted; complete semantic validator and summary/display remain required','URL candidate tests separate; no production URL admission change']
 } catch(e) {evidence.status='fail';evidence.error=String(e);throw e}
 finally {
- if(api){api.kill('SIGTERM');await new Promise(r=>api.once('exit',r))}
+ const cleanupErrors=[]
+ if(api&&api.exitCode===null&&api.signalCode===null){
+  const exited=new Promise(r=>api.once('exit',r));api.kill('SIGTERM');await Promise.race([exited,delay(2000)])
+  if(api.exitCode===null&&api.signalCode===null){api.kill('SIGKILL');await Promise.race([exited,delay(2000)])}
+  if(api.exitCode===null&&api.signalCode===null)cleanupErrors.push('API process did not exit')
+ }
  if(gateway)await new Promise(r=>gateway.close(r))
- for(const c of containers.reverse())spawnSync('podman',['rm','-f',c],{stdio:'ignore'})
- evidence.cleaned_up=true;writeFileSync(output,JSON.stringify(evidence,null,2)+'\n');rmSync(work,{recursive:true,force:true});console.log(`Evidence ${output} (${evidence.status})`)
+ evidence.container_cleanup=[]
+ for(const c of containers.reverse()){
+  const removed=spawnSync('podman',['rm','-f',c],{stdio:'ignore'})
+  const exists=spawnSync('podman',['container','exists',c],{stdio:'ignore'})
+  evidence.container_cleanup.push({name:c,remove_status:removed.status,exists_status:exists.status})
+  if(exists.status!==1)cleanupErrors.push(`container absence unverified: ${c}`)
+ }
+ evidence.cleaned_up=cleanupErrors.length===0;evidence.cleanup_errors=cleanupErrors
+ if(cleanupErrors.length)evidence.status='fail';writeFileSync(output,JSON.stringify(evidence,null,2)+'\n');rmSync(work,{recursive:true,force:true});console.log(`Evidence ${output} (${evidence.status})`)
+ assert.equal(cleanupErrors.length,0,cleanupErrors.join('; '))
 }

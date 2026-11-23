@@ -46,8 +46,17 @@ acceptances until a complete reviewed disposable receiver exists.
 
 Evidence records source heads, harness SHA256, bundle hash, migration hashes,
 image tags, server version, passed groups, limitations and cleanup. The script
-removes only its named containers in `finally`; no existing container or
-worktree is changed. Run under a managed terminal and let it finish normally.
+removes only its named containers in `finally`, records removal statuses and
+independently checks they no longer exist; inability to verify absence fails
+the run. API shutdown has bounded TERM/KILL waits. The optional final argument
+`--fail-after-startup` deliberately throws after all services start, so exception
+cleanup can be tested (expected nonzero exit, failed evidence, verified cleanup).
+The evidence also pins actual image IDs and the API binary SHA256. No existing
+container or worktree is changed. This harness handles normal completion and
+exceptions; it does not promise cleanup after SIGKILL or a machine crash. Run
+under a managed terminal and let it finish normally.
+
+
 
 References for the harness auth/config boundary:
 [Supabase JWTs](https://supabase.com/docs/guides/auth/jwts) and
