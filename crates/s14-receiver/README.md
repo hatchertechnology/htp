@@ -82,3 +82,13 @@ config and version fields, but the config's provenance is not independently esta
 The consistency function materializes JSON and does not preserve opaque out-of-range
 numbers or establish resource/cancellation qualification. It is local test evidence,
 not an admission path; `validate_for_admission` remains unconditionally closed.
+
+`check_scalar_advisories` separately reconstructs the six advisory rows from
+stored pages and the retained policy: ordered entity and record IDs, applicability,
+Unicode scalar lengths, thresholds, record fields, the shared 512-record cap and
+full coverage distributions, including omitted candidates. It compares exact
+manifest rows, emitted records and coverage. Its success certifies only those six
+rows relative to the supplied page fields and policy; it does not certify source
+truth, URL scope authorization, duplicate entities, other rules or overall record
+ordering. It uses the same local JSON materialization caveat as the consistency
+experiment and cannot issue admission authority.
