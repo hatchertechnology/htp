@@ -3,7 +3,7 @@ use crate::{InspectionError as E, check_consistency, check_scalar_advisories};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap},
     time::Instant,
 };
 
@@ -188,11 +188,11 @@ pub fn check_reconstructed_rules(input: &[u8], deadline: Instant) -> Result<(), 
     let digest = text(candidate, "policy_digest")?;
     let crawl = boolean(&v, "coverage_complete")?;
     let external = boolean(&v["request"], "check_external_links")?;
-    let mut unique = HashSet::new();
-    for p in pages {
+    let mut page_indices = HashMap::with_capacity(pages.len());
+    for (index, p) in pages.iter().enumerate() {
         let u = text(p, "url")?;
         let kind = boolean(p, "is_resource")?;
-        if !unique.insert((u, kind)) {
+        if page_indices.insert((u, kind), index).is_some() {
             return Err(E::SemanticMismatch);
         }
     }
@@ -376,14 +376,14 @@ pub fn check_reconstructed_rules(input: &[u8], deadline: Instant) -> Result<(), 
             let id = entity(p)?;
             let disc = format!("edge:{j}");
             let candidate_id = format!("{id}|{disc}");
-            let mut matches = pages
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p["url"] == address);
-            let index = matches.next().map(|(n, _)| n);
-            if matches.next().is_some() {
-                return Err(E::SemanticMismatch);
-            }
+            // A URL observed as both a page and a resource is ambiguous for this edge.
+            let index = match (
+                page_indices.get(&(address, false)),
+                page_indices.get(&(address, true)),
+            ) {
+                (Some(_), Some(_)) => return Err(E::SemanticMismatch),
+                (page, resource) => page.or(resource).copied(),
+            };
             let target = index.map(|n| &pages[n]);
             let available = if let Some(t) = target {
                 !source_bad
