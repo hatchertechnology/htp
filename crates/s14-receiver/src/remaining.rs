@@ -172,7 +172,7 @@ fn record(
 pub fn check_reconstructed_rules(input: &[u8], deadline: Instant) -> Result<(), E> {
     check_consistency(input, deadline)?;
     check_scalar_advisories(input, deadline)?;
-    let v: Value = serde_json::from_slice(input).map_err(|_| E::Shape)?;
+    let v: Value = crate::projection::project(input)?;
     let pages = v["pages"].as_array().ok_or(E::SemanticMismatch)?;
     let g = &v["policy_guidance"];
     let candidate = &g["candidate"];

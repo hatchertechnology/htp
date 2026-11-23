@@ -21,7 +21,7 @@ pub fn check_consistency(
     deadline: Instant,
 ) -> Result<ConsistencyEvidence, InspectionError> {
     inspect(input, deadline)?;
-    let v: Value = serde_json::from_slice(input).map_err(|_| InspectionError::Shape)?;
+    let v: Value = crate::projection::project(input)?;
     let registry: Value =
         serde_json::from_str(include_str!("registry.json")).map_err(|_| InspectionError::Shape)?;
     let g = &v["policy_guidance"];

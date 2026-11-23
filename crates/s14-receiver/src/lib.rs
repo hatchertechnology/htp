@@ -3,6 +3,7 @@
 mod advisories;
 mod bindings;
 pub mod budget;
+mod projection;
 mod raw;
 mod reconstruction;
 mod remaining;

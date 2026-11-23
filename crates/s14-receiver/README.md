@@ -79,8 +79,8 @@ pages. Unknown-reason distributions, completeness, omission reasons, record iden
 locators, observed facts, source scope and manifest digests are not verified. Policy
 canonical bytes and digest remain independently reconstructed by `inspect` from request,
 config and version fields, but the config's provenance is not independently established.
-The consistency function materializes JSON and does not preserve opaque out-of-range
-numbers or establish resource/cancellation qualification. It is local test evidence,
+The consistency function materializes only a projection of fields used by the rules;
+opaque source values are skipped. It does not establish resource/cancellation qualification. It is local test evidence,
 not an admission path; `validate_for_admission` remains unconditionally closed.
 
 `check_scalar_advisories` separately reconstructs the six advisory rows from
@@ -90,8 +90,8 @@ full coverage distributions, including omitted candidates. It compares exact
 manifest rows, emitted records and coverage. Its success certifies only those six
 rows relative to the supplied page fields and policy; it does not certify source
 truth, URL scope authorization, duplicate entities, other rules or overall record
-ordering. It uses the same local JSON materialization caveat as the consistency
-experiment and cannot issue admission authority.
+ordering. It uses the same local projection as the consistency experiment and cannot
+issue admission authority.
 
 `check_reconstructed_rules` adds the remaining observation and explicit-intent
 rows and external-link occurrences, including source/target availability (external-link source requires successful HTML
@@ -102,7 +102,7 @@ and ambiguous referenced targets are rejected. It compares the registry through
 `check_consistency`. This is still a local reconstruction experiment, not an
 admission validator: scope and manifest digests, full source schema and interval
 validity, source authenticity, website authorization, resource budgets and prompt
-cancellation are not certified. JSON materialization and repeated target lookup
+cancellation are not certified. Projected JSON materialization and repeated target lookup
 are not qualified for maximum valid inputs. Existing admission stays closed.
 
 `check_source_bindings` independently reconstructs the declared website/generation
@@ -110,4 +110,4 @@ scope digest and sorted manifest-definition digest, and validates the inherited
 report interval against the bounded RFC3339 subset with full fractional ordering.
 The manifest hash deliberately excludes candidates; `check_reconstructed_rules`
 checks candidate populations separately. A matching scope digest binds report claims,
-not authenticated website ownership, FQDN, current binding or source truth. Inspection retains opaque JSON as borrowed raw spans; the binding check deserializes only its typed fields and ignores opaque source values. Other reconstruction checks still materialize the complete report. This check is separate from admission and is not resource or cancellation qualified.
+not authenticated website ownership, FQDN, current binding or source truth. Inspection retains opaque JSON as borrowed raw spans; the binding check deserializes only its typed fields and ignores opaque source values. The rule checks materialize selected source and comparison fields rather than the complete report. This check is separate from admission and is not resource or cancellation qualified.

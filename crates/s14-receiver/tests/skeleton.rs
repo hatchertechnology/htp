@@ -241,4 +241,5 @@ fn opaque_source_numbers_are_not_coerced_into_f64_or_named_integer_metadata() {
     );
     assert!(inspect(changed.as_bytes(), deadline()).is_ok());
     assert!(htp_s14_receiver::check_source_bindings(changed.as_bytes(), deadline()).is_ok());
+    assert!(htp_s14_receiver::check_reconstructed_rules(changed.as_bytes(), deadline()).is_ok());
 }

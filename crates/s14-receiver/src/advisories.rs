@@ -25,7 +25,7 @@ fn flag(v: &Value, k: &str) -> Result<bool, E> {
 #[allow(clippy::too_many_lines)]
 pub fn check_scalar_advisories(input: &[u8], deadline: Instant) -> Result<(), E> {
     inspect(input, deadline)?;
-    let v: Value = serde_json::from_slice(input).map_err(|_| E::Shape)?;
+    let v: Value = crate::projection::project(input)?;
     let pages = v["pages"].as_array().ok_or(E::SemanticMismatch)?;
     let g = &v["policy_guidance"];
     let manifest = g["manifest"].as_array().ok_or(E::SemanticMismatch)?;
