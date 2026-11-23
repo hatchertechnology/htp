@@ -4,11 +4,13 @@ mod advisories;
 pub mod budget;
 mod raw;
 mod reconstruction;
+mod remaining;
 pub mod roles;
 mod shape;
 
 pub use advisories::check_scalar_advisories;
 pub use reconstruction::{ConsistencyEvidence, check_consistency};
+pub use remaining::check_reconstructed_rules;
 pub use shape::{
     InspectedCandidate, InspectionError, ValidatedS14, admitted_url, inspect,
     validate_for_admission,

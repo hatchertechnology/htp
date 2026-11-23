@@ -92,3 +92,14 @@ rows relative to the supplied page fields and policy; it does not certify source
 truth, URL scope authorization, duplicate entities, other rules or overall record
 ordering. It uses the same local JSON materialization caveat as the consistency
 experiment and cannot issue admission authority.
+
+`check_reconstructed_rules` adds the remaining observation and explicit-intent
+rows and external-link occurrences, including source/target availability, facts,
+pointers, candidate order, the 128-observation and 512-record caps, omission
+reasons, full row coverage, and global record order. Duplicate same-kind entities
+and ambiguous referenced targets are rejected. It compares the registry through
+`check_consistency`. This is still a local reconstruction experiment, not an
+admission validator: scope and manifest digests, full source schema and interval
+validity, source authenticity, website authorization, resource budgets and prompt
+cancellation are not certified. JSON materialization and repeated target lookup
+are not qualified for maximum valid inputs. Existing admission stays closed.
