@@ -94,7 +94,8 @@ ordering. It uses the same local JSON materialization caveat as the consistency
 experiment and cannot issue admission authority.
 
 `check_reconstructed_rules` adds the remaining observation and explicit-intent
-rows and external-link occurrences, including source/target availability, facts,
+rows and external-link occurrences, including source/target availability (external-link source requires successful HTML
+without block, error or truncation), facts,
 pointers, candidate order, the 128-observation and 512-record caps, omission
 reasons, full row coverage, and global record order. Duplicate same-kind entities
 and ambiguous referenced targets are rejected. It compares the registry through

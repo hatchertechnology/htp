@@ -46,6 +46,9 @@ fn html(p: &Value) -> Result<bool, E> {
             "text/html" | "application/xhtml+xml" | "application/vnd.wap.xhtml+xml"
         ))
 }
+fn edge_source_usable(p: &Value) -> Result<bool, E> {
+    Ok(!unavailable(p)? && html(p)?)
+}
 fn scope(s: &str, seed: &url::Url) -> Result<bool, E> {
     let u = url::Url::parse(s).map_err(|_| E::Url)?;
     Ok(matches!(u.scheme(), "http" | "https")
@@ -355,11 +358,8 @@ pub fn check_reconstructed_rules(input: &[u8], deadline: Instant) -> Result<(), 
         if boolean(p, "is_resource")? || !scope(text(p, "url")?, &seed)? {
             continue;
         }
-        let err = p.get("error").ok_or(E::SemanticMismatch)?;
-        let source_bad = boolean(p, "extraction_truncated")?
-            || boolean(p, "blocked_by_robots")?
-            || !err.is_null();
-        intact &= !source_bad && status(p)?.is_some();
+        let source_bad = !edge_source_usable(p)?;
+        intact &= !source_bad;
         for (j, link) in p["links"]
             .as_array()
             .ok_or(E::SemanticMismatch)?
@@ -447,4 +447,25 @@ pub fn check_reconstructed_rules(input: &[u8], deadline: Instant) -> Result<(), 
         return Err(E::SemanticMismatch);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::edge_source_usable;
+    use serde_json::json;
+
+    #[test]
+    fn edge_source_usability_includes_pages_without_links() {
+        let page = json!({"status":200,"content_type":"text/html","error":null,"blocked_by_robots":false,"extraction_truncated":false,"links":[]});
+        assert!(edge_source_usable(&page).unwrap());
+        for (field, value) in [
+            ("status", json!(null)),
+            ("status", json!(404)),
+            ("content_type", json!("image/png")),
+        ] {
+            let mut changed = page.clone();
+            changed[field] = value;
+            assert!(!edge_source_usable(&changed).unwrap());
+        }
+    }
 }
