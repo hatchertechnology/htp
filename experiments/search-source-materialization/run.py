@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Offline synthetic fixture; bounds here are experimental, not production caps."""
+import io, json, os, subprocess, sys, time, uuid
+from pathlib import Path
+LIMIT=20_000_000
+ROOT=Path(__file__).resolve().parent
+NAME='search-materialize-'+uuid.uuid4().hex[:12]
+IMAGE='public.ecr.aws/supabase/postgres:17.11.0.003'
+def cmd(*args, **kw):
+ try: return subprocess.run(args, check=True, **kw)
+ except subprocess.CalledProcessError as e:
+  if e.stderr: print(e.stderr, file=sys.stderr)
+  raise
+def psql(sql):
+ return cmd('podman','exec','-i',NAME,'psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d','postgres',input=sql,text=True,capture_output=True).stdout.strip()
+def bounded_read(stream, limit=LIMIT):
+ out=bytearray()
+ while True:
+  chunk=stream.read(min(65536,limit+1-len(out)))
+  if not chunk: return bytes(out)
+  out.extend(chunk)
+  if len(out)>limit: raise ValueError('source_limit')
+def parse(raw):
+ def pairs(items):
+  d={}
+  for k,v in items:
+   if k in d: raise ValueError('duplicate_key')
+   d[k]=v
+  return d
+ return json.loads(raw.decode('utf-8'),object_pairs_hook=pairs,parse_constant=lambda _: (_ for _ in ()).throw(ValueError('constant')))
+def report(n, width, escape=False):
+ rows=[{'keys':[('\\"\n' if escape else 'q')*width+str(i)],'clicks':i,'impressions':i+1,'ctr':0.25,'position':2.5} for i in range(n)]
+ dataset=lambda rows: {'rows':rows,'collection':{'dimensions':['query'],'row_limit':5000,'page_size':1000,'requests':5,'returned_rows':len(rows),'truncated':True,'coverage':'bounded_top_rows','anonymized_queries':'excluded','data_state':'final'}}
+ return {'site_url':'sc-domain:example.test','start_date':'2026-10-01','end_date':'2026-10-31','queries':dataset(rows),'summary':{'rows':[]},'daily':{'rows':[]},'pages':{'rows':[]},'query_pages':{'rows':[]},'devices':{'rows':[]},'countries':{'rows':[]},'previous_period':{'daily':{'rows':[]}},'measurement':{'source':'google_search_console'},'analysis':{}}
+def raw(d): return json.dumps(d,ensure_ascii=False,separators=(',',':')).encode()
+def main():
+ cmd('podman','image','exists',IMAGE)
+ cmd('podman','run','-d','--rm','--network','none','--name',NAME,'--memory','1g','--shm-size','256m','-e','POSTGRES_PASSWORD=synthetic',IMAGE,stdout=subprocess.DEVNULL)
+ try:
+  for _ in range(60):
+   if subprocess.run(['podman','exec',NAME,'pg_isready','-U','supabase_admin','-d','postgres'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0: break
+   time.sleep(1)
+  time.sleep(3)  # Image bootstrap briefly restarts PostgreSQL after its first readiness.
+  psql((ROOT/'fixture.sql').read_text())
+  assert bounded_read(io.BytesIO(b'x'*LIMIT))==b'x'*LIMIT
+  try: bounded_read(io.BytesIO(b'x'*(LIMIT+1))); raise AssertionError('overlimit')
+  except ValueError: pass
+  for v in [b'{"a":1,"a":2}', b'\xff', b'{']:
+   try: parse(v); raise AssertionError('bad parse accepted')
+   except (ValueError,UnicodeDecodeError): pass
+  for ident,n,width,escape in [(1,1000,64,False),(2,5000,256,False),(3,5000,200,True)]:
+   data=raw(report(n,width,escape)); start=time.perf_counter(); accepted=bounded_read(io.BytesIO(data)); doc=parse(accepted); parse_ms=(time.perf_counter()-start)*1000
+   # COPY line transports the exact accepted source; text COPY needs escaping.
+   copy=accepted.decode().replace('\\','\\\\').replace('\t','\\t').replace('\n','\\n').replace('\r','\\r')
+   sql="create temp table incoming(raw text); copy incoming from stdin;\n"+copy+"\n\\.\nselect clock_timestamp(); select ingest("+str(ident)+",raw) from incoming; select clock_timestamp();"
+   start=time.perf_counter(); result=psql(sql).splitlines(); wall=(time.perf_counter()-start)*1000
+   print('ingest',ident,'rows',n,'source_bytes',len(data),'read_parse_ms',round(parse_ms,2),'psql_wall_ms',round(wall,2),'db_timestamps',result,flush=True)
+   count=int(psql(f'select count(*) from projected where source_id={ident}')); assert count==len(doc['queries']['rows'])
+   assert psql(f"with expected as materialized (select ord::int ordinal,jsonb_build_object('query',r->'keys'->0,'clicks',r->'clicks','impressions',r->'impressions','ctr',r->'ctr','position',r->'position') item from source s cross join lateral jsonb_array_elements(s.raw::jsonb->'queries'->'rows') with ordinality x(r,ord) where s.id={ident}) select count(*) from expected e full join projected p on p.source_id={ident} and p.ordinal=e.ordinal where (e.ordinal is null or p.ordinal is null or e.item<>p.item) and (p.source_id={ident} or p.source_id is null)")=='0' 
+   stats=psql(f"""with recursive pages(j) as (select page({ident},0,25)::jsonb union all select page({ident},(j->>'next_cursor')::int,25)::jsonb from pages where (j->>'has_more')::boolean) select count(*),max(octet_length(j::text)),sum(jsonb_array_length(j->'rows')),bool_and(octet_length(j::text)<=16384 and jsonb_array_length(j->'rows')<=25) from pages""")
+   pages,largest,total,valid=stats.split('|'); assert int(total)==n and valid=='t'
+   print('paging',ident,'pages',pages,'largest_encoded_bytes',largest,flush=True)
+  plan=psql('explain (analyze, buffers) select ordinal,item from projected where source_id=2 and ordinal>4975 order by ordinal limit 25;'); print('plan',plan,flush=True)
+  # Failures must leave no source or projection. A changed stored source is explicitly invalidated.
+  for ident,doc in [(10,{'queries':{}}),(11,report(5001,1)),(12,report(1,1025))]:
+   data=raw(doc).decode().replace("'","''")
+   try: psql(f"select ingest({ident},'{data}');"); raise AssertionError('invalid accepted')
+   except subprocess.CalledProcessError: pass
+   assert psql(f'select count(*) from source where id={ident}')=='0'
+  psql("update source set raw='{}', valid=false where id=1")
+  assert json.loads(psql('select page(1,0,25)'))['state']=='snapshot_changed'
+  print('boundary, malformed, incomplete, changed, row-limit and rollback checks passed',flush=True)
+ finally:
+  subprocess.run(['podman','rm','-f',NAME],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+if __name__=='__main__': main()
