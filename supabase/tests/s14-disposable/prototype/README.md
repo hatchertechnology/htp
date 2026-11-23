@@ -90,3 +90,10 @@ negatives for each. Earlier51ac development runs mixed source revisions and are
 superseded. The runner now requires a clean checkout, snapshots source inputs
 at startup and fails evidence if code/assets/HEAD/API binary or pinned bundle
 change during a run, separately from resource cleanup status.
+
+Source-verification teardown successor: every source/hash/git/binary check is
+exception-contained, and API/gateway/container teardown is in an unconditional
+finally before evidence emission. Missing/unreadable source checks cannot skip
+teardown. --fail-source-check injects an actual ENOENT source read after all
+services start, expects failed/source_stable:false evidence, and independently
+checks containers absent, gateway closed and API PID gone.

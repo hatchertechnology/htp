@@ -88,7 +88,8 @@ try {
  const portServer=createServer();await new Promise(r=>portServer.listen(0,'127.0.0.1',r));const apiPort=portServer.address().port;await new Promise(r=>portServer.close(r));apiUrl=`http://127.0.0.1:${apiPort}`
  api=spawn(join(root,'target/debug/htp-api'),[],{env:{...process.env,SUPABASE_URL:gatewayUrl,SUPABASE_PUBLISHABLE_KEY:'disposable-public-key',BIND_ADDR:`127.0.0.1:${apiPort}`,HTP_ROLLOUT_LIFECYCLE:'false',HTP_ROLLOUT_SEARCH_EVIDENCE:'false'},stdio:['ignore','ignore','ignore']})
  await ready(async()=>{const r=await fetch(apiUrl+'/');return r.ok},'HTP API')
- if(process.argv[4]==='--fail-after-startup')throw new Error('injected disposable cleanup failure')
+ if(process.argv.slice(4).includes('--fail-after-startup'))throw new Error('injected disposable cleanup failure')
+ if(process.argv.slice(4).includes('--fail-source-check'))throw new Error('injected source-check failure scenario')
  const ownerJwt=jwt(owner),otherJwt=jwt(other)
  // Both independent JWT verifiers must reject invalid signatures, expiration and audience.
  const ownerPath=`/websites/${site}/seo/audits`
@@ -164,25 +165,36 @@ try {
 } catch(e) {evidence.status='fail';evidence.error=String(e);throw e}
 finally {
  const cleanupErrors=[],sourceErrors=[]
- for(const [path,digest] of Object.entries(sourceHashes)){if(sha(readFileSync(new URL(path,import.meta.url)))!==digest)sourceErrors.push('source changed during run: '+path)}
- if(git(root)!==evidence.htp_head)sourceErrors.push('source HEAD changed during run')
- if(sha(readFileSync(join(root,'target/debug/htp-api')))!==evidence.api_binary_sha256)sourceErrors.push('API binary changed during run')
- try{const pinned=JSON.parse(readFileSync(join(bundle,'manifest.json')));for(const e of pinned.files){const b=readFileSync(join(bundle,e.path));assert.equal(b.length,e.bytes);assert.equal(sha(b),e.sha256)}assert.equal(sha(readFileSync(join(bundle,'manifest.json'))),evidence.bundle_sha256)}catch{sourceErrors.push('producer bundle changed during run')}
-
- if(api&&api.exitCode===null&&api.signalCode===null){
-  const exited=new Promise(r=>api.once('exit',r));api.kill('SIGTERM');await Promise.race([exited,delay(2000)])
-  if(api.exitCode===null&&api.signalCode===null){api.kill('SIGKILL');await Promise.race([exited,delay(2000)])}
-  if(api.exitCode===null&&api.signalCode===null)cleanupErrors.push('API process did not exit')
+ const inspect=(label,check)=>{try{if(!check())sourceErrors.push(label)}catch(error){sourceErrors.push(`${label}: ${error.code??error.name}`)}}
+ try{
+  for(const [path,digest] of Object.entries(sourceHashes))inspect('source changed/unreadable: '+path,()=>sha(readFileSync(new URL(path,import.meta.url)))===digest)
+  inspect('source HEAD changed/unreadable',()=>git(root)===evidence.htp_head)
+  inspect('API binary changed/unreadable',()=>sha(readFileSync(join(root,'target/debug/htp-api')))===evidence.api_binary_sha256)
+  inspect('producer bundle changed/unreadable',()=>{const pinned=JSON.parse(readFileSync(join(bundle,'manifest.json')));for(const e of pinned.files){const b=readFileSync(join(bundle,e.path));assert.equal(b.length,e.bytes);assert.equal(sha(b),e.sha256)}return sha(readFileSync(join(bundle,'manifest.json')))===evidence.bundle_sha256})
+  if(process.argv.slice(4).includes('--fail-source-check'))inspect('injected missing source read',()=>readFileSync(join(work,'absent-source-probe')))
+ }catch(error){sourceErrors.push(`unexpected source inspection: ${error.name}`)}
+ finally{
+  // Resource teardown is never conditional on provenance inspection or output writes.
+  try{
+   if(api&&api.exitCode===null&&api.signalCode===null){
+    const exited=new Promise(r=>api.once('exit',r));api.kill('SIGTERM');await Promise.race([exited,delay(2000)])
+    if(api.exitCode===null&&api.signalCode===null){api.kill('SIGKILL');await Promise.race([exited,delay(2000)])}
+    if(api.exitCode===null&&api.signalCode===null)cleanupErrors.push('API process did not exit')
+   }
+  }catch(error){cleanupErrors.push(`API teardown: ${error.name}`)}
+  evidence.api_pid=api?.pid??null;evidence.api_exit_code=api?.exitCode??null;evidence.api_exit_signal=api?.signalCode??null
+  try{if(gateway)await new Promise((resolve,reject)=>{gateway.closeAllConnections();gateway.close(error=>error?reject(error):resolve())})}catch(error){cleanupErrors.push(`gateway teardown: ${error.name}`)}
+  evidence.gateway_closed=!gateway?.listening;evidence.container_cleanup=[]
+  for(const c of containers.reverse()){
+   try{
+    const removed=spawnSync('podman',['rm','-f',c],{stdio:'ignore'}),exists=spawnSync('podman',['container','exists',c],{stdio:'ignore'})
+    evidence.container_cleanup.push({name:c,remove_status:removed.status,exists_status:exists.status})
+    if(exists.status!==1)cleanupErrors.push(`container absence unverified: ${c}`)
+   }catch(error){cleanupErrors.push(`container teardown ${c}: ${error.name}`)}
+  }
+  evidence.cleaned_up=cleanupErrors.length===0;evidence.cleanup_errors=cleanupErrors;evidence.source_stable=sourceErrors.length===0;evidence.source_errors=sourceErrors
+  if(cleanupErrors.length||sourceErrors.length)evidence.status='fail'
+  try{writeFileSync(output,JSON.stringify(evidence,null,2)+'\n');console.log(`Evidence ${output} (${evidence.status})`)}finally{rmSync(work,{recursive:true,force:true})}
  }
- if(gateway)await new Promise(r=>gateway.close(r))
- evidence.container_cleanup=[]
- for(const c of containers.reverse()){
-  const removed=spawnSync('podman',['rm','-f',c],{stdio:'ignore'})
-  const exists=spawnSync('podman',['container','exists',c],{stdio:'ignore'})
-  evidence.container_cleanup.push({name:c,remove_status:removed.status,exists_status:exists.status})
-  if(exists.status!==1)cleanupErrors.push(`container absence unverified: ${c}`)
- }
- evidence.cleaned_up=cleanupErrors.length===0;evidence.cleanup_errors=cleanupErrors;evidence.source_stable=sourceErrors.length===0;evidence.source_errors=sourceErrors
- if(cleanupErrors.length||sourceErrors.length)evidence.status='fail';writeFileSync(output,JSON.stringify(evidence,null,2)+'\n');rmSync(work,{recursive:true,force:true});console.log(`Evidence ${output} (${evidence.status})`)
  assert.equal(cleanupErrors.length+sourceErrors.length,0,[...cleanupErrors,...sourceErrors].join('; '))
 }
