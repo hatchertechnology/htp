@@ -61,3 +61,9 @@ under a managed terminal and let it finish normally.
 References for the harness auth/config boundary:
 [Supabase JWTs](https://supabase.com/docs/guides/auth/jwts) and
 [PostgREST configuration](https://docs.postgrest.org/en/stable/references/configuration.html).
+
+An explicit `--prototype` option now runs a separate **test-only positive** phase
+with the independent receiver validator and private exact-byte attestation bridge.
+See [prototype/README.md](prototype/README.md) for its architecture, corpus overlay,
+accepted/denied counts and limitations. The default invocation above remains the
+closed-gate harness. The prototype is not a production SQL validator or capability.
