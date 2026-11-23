@@ -1,6 +1,7 @@
 //! Phase-one receiver skeleton. Inspection is not semantic validation or admission.
 //! No proof writer, DB adapter, capability, or acceptance authority is implemented.
 mod advisories;
+mod bindings;
 pub mod budget;
 mod raw;
 mod reconstruction;
@@ -9,6 +10,7 @@ pub mod roles;
 mod shape;
 
 pub use advisories::check_scalar_advisories;
+pub use bindings::check_source_bindings;
 pub use reconstruction::{ConsistencyEvidence, check_consistency};
 pub use remaining::check_reconstructed_rules;
 pub use shape::{

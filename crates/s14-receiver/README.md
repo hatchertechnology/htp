@@ -104,3 +104,12 @@ admission validator: scope and manifest digests, full source schema and interval
 validity, source authenticity, website authorization, resource budgets and prompt
 cancellation are not certified. JSON materialization and repeated target lookup
 are not qualified for maximum valid inputs. Existing admission stays closed.
+
+`check_source_bindings` independently reconstructs the declared website/generation
+scope digest and sorted manifest-definition digest, and validates the inherited
+report interval against the bounded RFC3339 subset with full fractional ordering.
+The manifest hash deliberately excludes candidates; `check_reconstructed_rules`
+checks candidate populations separately. A matching scope digest binds report claims,
+not authenticated website ownership, FQDN, current binding or source truth. This
+check is separate from admission and has the same JSON materialization and resource
+qualification limitations as the other local checks.
