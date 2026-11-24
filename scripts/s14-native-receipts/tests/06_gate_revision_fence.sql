@@ -68,6 +68,59 @@ select tests.assert_eq(:'r6'::jsonb#>>'{revision_status,revoked_after_acceptance
 select tests.assert_eq(:'r6'::jsonb->>'validation_revision', '4', 'original revision retained');
 reset role;
 
+-- The admission fence must lock the proof's own (revision, profile) tuple rather
+-- than a fixed (4,'s14-url-1') (review F1). At this point (4,'s14-url-1') is
+-- still revoked from the post-acceptance step above, while the seed's
+-- (4,'s14-url-old') is approved.
+select gen_random_uuid() as da \gset
+select replace(:'raw', :'delivery_id', :'da') as rawa \gset
+select encode(sha256(convert_to(:'rawa', 'UTF8')), 'hex') as rawa_sha \gset
+select gen_random_uuid() as db \gset
+select replace(:'raw', :'delivery_id', :'db') as rawb \gset
+select encode(sha256(convert_to(:'rawb', 'UTF8')), 'hex') as rawb_sha \gset
+
+set role htp_s14_proof_writer;
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'da'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        :'rawa_sha', octet_length(:'rawa'), :'summary_sha', 4, 's14-url-old'),
+    :'summary_text') as pa \gset
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'db'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        :'rawb_sha', octet_length(:'rawb'), :'summary_sha', 4, 's14-url-old'),
+    :'summary_text') as pb \gset
+reset role;
+select (:'pa'::jsonb->>'proof_id') as pa_id \gset
+select (:'pb'::jsonb->>'proof_id') as pb_id \gset
+
+-- The proof's own tuple is approved (and the default tuple is revoked), so the
+-- chain still commits. Before the fix the hard-coded revoked default denied it.
+set role htp_s14_ingress;
+select htp_s14_private.commit_worker_v1(:'token', :'da'::uuid, :'rawa_sha', :'rawa', :'pa_id'::uuid) as ca \gset
+select tests.assert((:'ca'::jsonb->>'accepted')::boolean, 'own approved tuple commits while default is revoked');
+reset role;
+select tests.assert_eq(a.url_profile, 's14-url-old', 'stored profile is the proof tuple')
+  from public.seosmith_audits a where a.delivery_id = :'da'::uuid;
+
+-- The proof's own tuple is revoked: a warmed proof for it is denied even though
+-- no other tuple changed. Restoring it admits the still-pending proof.
+set role htp_s14_operator;
+select htp_s14_private.operator_set_revision(4, 's14-url-old', true, true);
+reset role;
+set role htp_s14_ingress;
+select tests.expect_state('own revoked tuple denies new row',
+  format('select htp_s14_private.commit_worker_v1(%L, %L::uuid, %L, %L, %L::uuid)',
+         :'token', :'db', :'rawb_sha', :'rawb', :'pb_id'), '42501');
+reset role;
+select tests.assert_eq((select count(*)::text from public.seosmith_audits where delivery_id = :'db'::uuid),
+                       '0', 'own revoked tuple no row');
+set role htp_s14_operator;
+select htp_s14_private.operator_set_revision(4, 's14-url-old', true, false);
+reset role;
+set role htp_s14_ingress;
+select htp_s14_private.commit_worker_v1(:'token', :'db'::uuid, :'rawb_sha', :'rawb', :'pb_id'::uuid) as cb \gset
+select tests.assert((:'cb'::jsonb->>'accepted')::boolean, 'own restored tuple commits');
+reset role;
+
 -- Restore admission for any later file.
 set role htp_s14_operator;
 select htp_s14_private.operator_set_gate('new_admission', true);

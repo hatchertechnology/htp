@@ -92,4 +92,62 @@ select tests.expect_state('guard owner cannot mutate bindings',
 select tests.expect_state('guard owner cannot mutate gates',
   'update htp_s14_private.gates set enabled = false', '42501');
 reset role;
+
+-- 7. Committed schema-4 provenance is append-only: a service_role UPDATE or
+--    DELETE is denied (review F3). Legacy rows keep legacy DML.
+set role service_role;
+select tests.expect_state('service_role cannot update committed schema4 row',
+  format('update public.seosmith_audits set raw_report = %L where delivery_id = %L::uuid',
+         'tampered', :'delivery_id'), '42501');
+select tests.expect_state('service_role cannot delete committed schema4 row',
+  format('delete from public.seosmith_audits where delivery_id = %L::uuid', :'delivery_id'), '42501');
+reset role;
+select tests.assert_eq((select raw_report from public.seosmith_audits where delivery_id = :'delivery_id'::uuid),
+                       :'raw', 'schema4 row unchanged after denied mutation');
+select gen_random_uuid() as dlegacy \gset
+insert into public.seosmith_audits
+  (delivery_id, website_id, fqdn, generation, sha256, report, schema_version, ingestion_source)
+  values (:'dlegacy'::uuid, :'website_id'::uuid, 'example.com', 1, repeat('0',64),
+          jsonb_build_object('schema_version', 1), '1', 'legacy');
+set role service_role;
+select tests.expect_ok('service_role can update a legacy row',
+  format('update public.seosmith_audits set raw_report = %L where delivery_id = %L::uuid',
+         'legacy-updated', :'dlegacy'));
+select tests.expect_ok('service_role can delete a legacy row',
+  format('delete from public.seosmith_audits where delivery_id = %L::uuid', :'dlegacy'));
+reset role;
+select tests.assert(not exists (select 1 from public.seosmith_audits where delivery_id = :'dlegacy'::uuid),
+                    'legacy row deleted under legacy semantics');
+
+-- 8. Row-kind identity (review F4): a legacy row with the same delivery, scope
+--    and digest must not be acknowledged as a worker success receipt.
+select gen_random_uuid() as dkind \gset
+select replace(:'raw', :'delivery_id', :'dkind') as rawkind \gset
+select encode(sha256(convert_to(:'rawkind', 'UTF8')), 'hex') as rawkind_sha \gset
+insert into public.seosmith_audits
+  (delivery_id, website_id, fqdn, generation, sha256, report, schema_version, ingestion_source)
+  values (:'dkind'::uuid, :'website_id'::uuid, 'example.com', 1, :'rawkind_sha',
+          :'rawkind'::jsonb, '1', 'legacy');
+set role htp_s14_ingress;
+select htp_s14_private.acquire_worker_slot_preflight(:'token', :'dkind'::uuid) as pfk \gset
+reset role;
+set role htp_s14_proof_writer;
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'dkind'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        :'rawkind_sha', octet_length(:'rawkind'), :'summary_sha'),
+    :'summary_text') as pk \gset
+reset role;
+select (:'pk'::jsonb->>'proof_id') as pk_id \gset
+set role htp_s14_ingress;
+select tests.expect_state('legacy row is not a worker retry',
+  format('select htp_s14_private.commit_worker_v1(%L, %L::uuid, %L, %L, %L::uuid)',
+         :'token', :'dkind', :'rawkind_sha', :'rawkind', :'pk_id'), '23505');
+select htp_s14_private.release_worker_slot() as relk \gset
+reset role;
+select tests.assert_eq((select count(*)::text from public.seosmith_audits where delivery_id = :'dkind'::uuid),
+                       '1', 'legacy row not replaced');
+-- The denied commit does not consume its proof; clear it for later files.
+set role htp_s14_operator;
+delete from htp_s14_private.pending_proofs where delivery_id = :'dkind'::uuid;
+reset role;
 select 'role-separation ok' as result;

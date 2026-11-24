@@ -169,6 +169,9 @@ create policy s14_guard_rev_lock    on htp_s14_private.revisions for update to h
 create policy s14_proof_rev_read    on htp_s14_private.revisions for select to htp_s14_proof_owner using (true);
 create policy s14_proof_pending_read on htp_s14_private.pending_proofs for select to htp_s14_proof_owner using (true);
 create policy s14_proof_pending_ins  on htp_s14_private.pending_proofs for insert to htp_s14_proof_owner with check (true);
+-- Bounded expired-proof refresh: the proof owner may refresh the timestamps of
+-- an existing scoped row (never arbitrary columns, enforced by column grant).
+create policy s14_proof_pending_refresh on htp_s14_private.pending_proofs for update to htp_s14_proof_owner using (true) with check (true);
 create policy s14_commit_pending_read on htp_s14_private.pending_proofs for select to htp_s14_commit_owner using (true);
 create policy s14_commit_pending_del  on htp_s14_private.pending_proofs for delete to htp_s14_commit_owner using (true);
 
@@ -196,6 +199,7 @@ grant select, update on htp_s14_private.revisions to htp_s14_guard_owner;
 grant select on htp_s14_private.gates     to htp_s14_proof_owner;
 grant select on htp_s14_private.revisions to htp_s14_proof_owner;
 grant select, insert on htp_s14_private.pending_proofs to htp_s14_proof_owner;
+grant update (created_at, expires_at) on htp_s14_private.pending_proofs to htp_s14_proof_owner;
 grant select, delete on htp_s14_private.pending_proofs to htp_s14_commit_owner;
 
 -- ---------------------------------------------------------------------------
@@ -242,12 +246,18 @@ begin
   );
 end $$;
 
-create function htp_s14_private.guard_lock_admission()
+-- Lock admission state, then the exact (revision, profile) tuple the proof was
+-- minted for. The tuple is passed in by commit_worker_v1 after it reads the
+-- proof, so approving/revoking a different tuple cannot admit or deny this one.
+create function htp_s14_private.guard_lock_admission(p_revision integer, p_profile text)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   g record;
   r record;
 begin
+  if p_revision is null or p_profile is null then
+    raise exception 'revision_not_allowed' using errcode = '42501';
+  end if;
   select gg.enabled into g
     from htp_s14_private.gates gg
     where gg.name = 'new_admission'
@@ -257,7 +267,7 @@ begin
   end if;
   select rr.approved, rr.revoked into r
     from htp_s14_private.revisions rr
-    where rr.revision = 4 and rr.profile = 's14-url-1'
+    where rr.revision = p_revision and rr.profile = p_profile
     for share;
   if not found then
     raise exception 'revision_not_allowed' using errcode = '42501';
@@ -281,22 +291,31 @@ begin
   if p_token is null or length(p_token) < 32 or p_delivery_id is null then
     raise exception 'invalid_worker' using errcode = '42501';
   end if;
-  if not pg_try_advisory_lock(slot_key) then
-    raise exception 'worker_busy' using errcode = '53000';
-  end if;
   token_hash := encode(sha256(convert_to(p_token, 'UTF8')), 'hex');
+  -- Authenticate first so an invalid worker never takes or briefly holds the
+  -- exclusive slot (review B5).
   select bnd.website_id, bnd.generation
     into b
     from public.seosmith_bindings bnd
     where bnd.token_sha256 = token_hash and bnd.enabled;
   if not found then
-    perform pg_advisory_unlock(slot_key);
     raise exception 'invalid_worker' using errcode = '42501';
   end if;
   select wb.fqdn into w from public.websites wb where wb.id = b.website_id;
   if not found or w.fqdn is null then
-    perform pg_advisory_unlock(slot_key);
     raise exception 'invalid_worker' using errcode = '42501';
+  end if;
+  -- Acquire at most one hold per session. Repeated preflight in the same
+  -- backend must not stack holds that a single release cannot drop (review F5).
+  if not exists (
+    select 1 from pg_locks l
+    where l.locktype = 'advisory' and l.pid = pg_backend_pid() and l.granted and l.objsubid = 1
+      and l.classid = ((slot_key >> 32) & 4294967295)::oid
+      and l.objid   = (slot_key & 4294967295)::oid
+  ) then
+    if not pg_try_advisory_lock(slot_key) then
+      raise exception 'worker_busy' using errcode = '53000';
+    end if;
   end if;
   select gg.enabled into gate_on from htp_s14_private.gates gg where gg.name = 'new_admission';
   return jsonb_build_object(
@@ -310,10 +329,20 @@ begin
   );
 end $$;
 
+-- Release every hold this session has on the slot, so a pre-1.0 re-entrant
+-- preflight cannot leak a hold until backend exit. Returns true iff at least
+-- one hold was actually released.
 create function htp_s14_private.release_worker_slot()
-returns boolean language sql security definer set search_path = '' as $$
-  select pg_advisory_unlock(hashtextextended('htp-s14-worker-slot-v1', 0))
-$$;
+returns boolean language plpgsql security definer set search_path = '' as $$
+declare
+  slot_key bigint := hashtextextended('htp-s14-worker-slot-v1', 0);
+  released integer := 0;
+begin
+  while pg_advisory_unlock(slot_key) loop
+    released := released + 1;
+  end loop;
+  return released > 0;
+end $$;
 
 -- ---------------------------------------------------------------------------
 -- 8. Proof writer. Versioned, metadata-only, bounded, idempotent for an
@@ -373,7 +402,12 @@ begin
   ) then
     raise exception 'revision_not_allowed' using errcode = '42501';
   end if;
-  -- Idempotent for an identical unexpired scoped tuple.
+  -- Identical scoped tuple, whether or not it has expired. An unexpired row is
+  -- reused without extending its expiry. An expired row is refreshed in place
+  -- (new created_at/expires_at only, same tuple and proof_id); this is bounded
+  -- because the unique scoped index means no second row is created and the
+  -- pending table cannot grow, and it lets a legitimate validator retry after
+  -- the 300 s TTL succeed instead of hitting a spurious 23505 (review F2).
   select * into existing
     from htp_s14_private.pending_proofs pp
     where pp.delivery_id        = (ctx->>'delivery_id')::uuid
@@ -387,10 +421,17 @@ begin
       and pp.url_profile        = ctx->>'url_profile'
       and pp.validator_revision = (ctx->>'validator_revision')::integer
       and pp.validator_build    = ctx->>'validator_build'
-      and pp.summary_sha256     = ctx->>'summary_sha256'
-      and pp.expires_at > clock_timestamp();
+      and pp.summary_sha256     = ctx->>'summary_sha256';
   if found then
-    return jsonb_build_object('proof_id', existing.proof_id, 'expires_at', existing.expires_at, 'reused', true);
+    if existing.expires_at > clock_timestamp() then
+      return jsonb_build_object('proof_id', existing.proof_id, 'expires_at', existing.expires_at, 'reused', true);
+    end if;
+    update htp_s14_private.pending_proofs pp
+      set created_at = clock_timestamp(),
+          expires_at = clock_timestamp() + interval '300 seconds'
+      where pp.proof_id = existing.proof_id
+      returning pp.proof_id, pp.expires_at into new_id, new_exp;
+    return jsonb_build_object('proof_id', new_id, 'expires_at', new_exp, 'reused', false, 'refreshed', true);
   end if;
   select count(*) into binding_pending
     from htp_s14_private.pending_proofs pp
@@ -470,10 +511,15 @@ begin
   -- Exact already-committed worker row wins, before any proof/gate work.
   select * into old from public.seosmith_audits a where a.delivery_id = p_delivery_id;
   if found then
+    -- Only an exact already-committed worker schema-4 row is idempotent. A
+    -- legacy/other-row-kind row with the same UUID, scope and digest must not
+    -- be acknowledged as a worker success (review F4).
     if old.website_id <> (sc->>'website_id')::uuid
        or old.generation <> (sc->>'generation')::bigint
        or old.fqdn is distinct from sc->>'fqdn'
-       or old.sha256 is distinct from p_raw_sha then
+       or old.sha256 is distinct from p_raw_sha
+       or old.schema_version is distinct from '4'
+       or old.ingestion_source is distinct from 'worker' then
       raise exception 'delivery_conflict' using errcode = '23505';
     end if;
     return jsonb_build_object('delivery_id', p_delivery_id, 'sha256', p_raw_sha, 'accepted', true);
@@ -497,7 +543,7 @@ begin
      or proof.raw_bytes <> octet_length(p_raw_report) then
     raise exception 'proof_scope_mismatch' using errcode = '42501';
   end if;
-  adm := htp_s14_private.guard_lock_admission();
+  adm := htp_s14_private.guard_lock_admission(proof.validator_revision, proof.url_profile);
   if not (adm->>'new_admission')::boolean then
     raise exception 'new_admission_disabled' using errcode = '42501';
   end if;
@@ -563,6 +609,7 @@ begin
     'raw_bytes', a.raw_bytes,
     'summary', a.summary,
     'summary_sha256', a.summary_sha256,
+    'summary_bytes', octet_length(a.summary),
     'validation_revision', a.validation_revision,
     'validator_build', a.validator_build,
     'wire_version', a.wire_version,
@@ -654,12 +701,36 @@ create trigger seosmith_audits_schema4_guard
   before insert on public.seosmith_audits
   for each row execute function public.seosmith_audits_schema4_guard();
 
+-- Committed schema-4 provenance is append-only for every non-superuser: UPDATE
+-- and DELETE are denied, and a legacy row can never be promoted into schema 4.
+-- Legacy (schema_version <> '4') rows keep their existing production UPDATE/
+-- DELETE semantics. A migration owner who disables the trigger remains the
+-- same explicitly trusted operator as the insert guard (review A/B F3).
+create function public.seosmith_audits_schema4_immutable()
+returns trigger language plpgsql security invoker set search_path = '' as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.schema_version = '4' then
+      raise exception 'schema4_row_immutable' using errcode = '42501';
+    end if;
+    return old;
+  end if;
+  if old.schema_version = '4' or new.schema_version = '4' then
+    raise exception 'schema4_row_immutable' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+create trigger seosmith_audits_schema4_immutable
+  before update or delete on public.seosmith_audits
+  for each row execute function public.seosmith_audits_schema4_immutable();
+
 -- ---------------------------------------------------------------------------
 -- 13. Function ownership: every routine is owned by a NOLOGIN role; no API
 --     principal owns a function. The commit owner can execute the guard helper.
 -- ---------------------------------------------------------------------------
 alter function htp_s14_private.guard_lock_scope(text)                                owner to htp_s14_guard_owner;
-alter function htp_s14_private.guard_lock_admission()                                owner to htp_s14_guard_owner;
+alter function htp_s14_private.guard_lock_admission(integer, text)                   owner to htp_s14_guard_owner;
 alter function htp_s14_private.acquire_worker_slot_preflight(text, uuid)             owner to htp_s14_guard_owner;
 alter function htp_s14_private.release_worker_slot()                                 owner to htp_s14_guard_owner;
 alter function htp_s14_private.persist_proof_v1(jsonb, text)                        owner to htp_s14_proof_owner;
@@ -686,6 +757,6 @@ revoke all on function public.seosmith_audit_detail(uuid, uuid) from public, ano
 grant execute on function public.seosmith_audit_detail(uuid, uuid)                   to authenticated;
 -- Cross-grant: the commit definer may call the guard helper only.
 grant execute on function htp_s14_private.guard_lock_scope(text)                         to htp_s14_commit_owner;
-grant execute on function htp_s14_private.guard_lock_admission()                         to htp_s14_commit_owner;
+grant execute on function htp_s14_private.guard_lock_admission(integer, text)            to htp_s14_commit_owner;
 
 commit;

@@ -159,4 +159,42 @@ set role htp_s14_operator;
 delete from htp_s14_private.pending_proofs;
 reset role;
 select tests.assert_eq((select count(*)::text from htp_s14_private.pending_proofs), '0', 'quota state cleared');
+
+-- Bounded expired-proof refresh (review F2): an identical re-persist after the
+-- TTL returns a fresh usable proof instead of a spurious 23505, refreshing the
+-- existing scoped row in place so the pending table cannot grow.
+select gen_random_uuid() as dref \gset
+select replace(:'raw', :'delivery_id', :'dref') as rawref \gset
+select encode(sha256(convert_to(:'rawref', 'UTF8')), 'hex') as rawref_sha \gset
+set role htp_s14_proof_writer;
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'dref'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        :'rawref_sha', octet_length(:'rawref'), :'summary_sha'),
+    :'summary_text') as pref \gset
+reset role;
+select (:'pref'::jsonb->>'proof_id') as pref_id \gset
+set role htp_s14_operator;
+update htp_s14_private.pending_proofs
+  set expires_at = clock_timestamp() - interval '1 second'
+  where proof_id = :'pref_id'::uuid;
+reset role;
+select count(*) as pending_before_refresh from htp_s14_private.pending_proofs \gset
+set role htp_s14_proof_writer;
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'dref'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        :'rawref_sha', octet_length(:'rawref'), :'summary_sha'),
+    :'summary_text') as pref2 \gset
+reset role;
+select tests.assert((:'pref2'::jsonb->>'reused')::boolean = false, 'expired identical not reused');
+select tests.assert((:'pref2'::jsonb->>'refreshed')::boolean, 'expired identical refreshed in place');
+select tests.assert_eq(:'pref2'::jsonb->>'proof_id', :'pref_id', 'refresh keeps the scoped proof id');
+select tests.assert((:'pref2'::jsonb->>'expires_at')::timestamptz > clock_timestamp(), 'refresh grants a live expiry');
+select tests.assert_eq((select count(*)::text from htp_s14_private.pending_proofs), :'pending_before_refresh', 'refresh creates no new row');
+-- The refreshed proof commits on the ordinary path.
+set role htp_s14_ingress;
+select htp_s14_private.acquire_worker_slot_preflight(:'token', :'dref'::uuid) as pfref \gset
+select htp_s14_private.commit_worker_v1(:'token', :'dref'::uuid, :'rawref_sha', :'rawref', :'pref_id'::uuid) as cref \gset
+select tests.assert((:'cref'::jsonb->>'accepted')::boolean, 'refreshed proof commits');
+select tests.assert(htp_s14_private.release_worker_slot(), 'slot released after refresh');
+reset role;
 select 'proof-lifecycle ok' as result;

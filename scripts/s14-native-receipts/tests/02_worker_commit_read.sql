@@ -71,6 +71,8 @@ select tests.assert_eq(:'read_result'::jsonb->>'raw_report', :'raw', 'read raw b
 select tests.assert_eq(:'read_result'::jsonb->>'sha256', :'raw_sha', 'read digest');
 select tests.assert_eq(:'read_result'::jsonb->>'summary', :'summary_text', 'read summary');
 select tests.assert_eq(:'read_result'::jsonb->>'summary_sha256', :'summary_sha', 'read summary digest');
+select tests.assert_eq(:'read_result'::jsonb->>'summary_bytes', '7711', 'read summary byte length');
+select tests.assert_eq(:'read_result'::jsonb->>'raw_bytes', octet_length(:'raw')::text, 'read raw byte length');
 select tests.assert_eq(:'read_result'::jsonb->>'validation_revision', '4', 'read revision');
 select tests.assert_eq(:'read_result'::jsonb->>'url_profile', 's14-url-1', 'read profile');
 select tests.assert_eq(:'read_result'::jsonb#>>'{revision_status,revoked_after_acceptance}', 'false', 'read current status');
