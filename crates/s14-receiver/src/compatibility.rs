@@ -1,6 +1,6 @@
 //! Offline equality for the producer's replaced S14 legacy findings.
 use crate::{InspectionError as E, inspect};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::time::Instant;
@@ -10,15 +10,32 @@ struct Report<'a> {
     #[serde(borrow)]
     findings: Vec<&'a RawValue>,
 }
-#[derive(Deserialize)]
-struct Finding {
+#[derive(Deserialize, Serialize)]
+struct Finding<D> {
     key: String,
     rule: String,
     severity: String,
     url: String,
     evidence: String,
     evidence_items: Vec<String>,
-    details: serde_json::Value,
+    details: D,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PolicyDetails {
+    classification: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct LegacyDetails {
+    // The producer always emits this key, even when the status is unknown.
+    #[serde(deserialize_with = "Option::<u16>::deserialize")]
+    status: Option<u16>,
+    bytes: u64,
+    ttfb_ms: u64,
+    words: u64,
+    dom_nodes: u64,
+    observation_count: u64,
 }
 #[derive(Deserialize)]
 struct Rule<'a> {
@@ -80,11 +97,13 @@ pub fn check_compatibility_findings(input: &[u8], deadline: Instant) -> Result<(
             return Err(E::SemanticMismatch);
         }
         if legacy.contains(&rule.rule) {
-            let f: Finding = serde_json::from_str(raw.get()).map_err(|_| E::Shape)?;
-            actual.push(json!({"key": f.key, "rule": f.rule, "severity": f.severity, "url": f.url, "evidence": f.evidence, "evidence_items": f.evidence_items, "details": {"status":f.details["status"], "bytes":f.details["bytes"], "ttfb_ms":f.details["ttfb_ms"], "words":f.details["words"], "dom_nodes":f.details["dom_nodes"], "observation_count":f.details["observation_count"]}}).to_string());
+            let finding: Finding<LegacyDetails> =
+                serde_json::from_str(raw.get()).map_err(|_| E::Shape)?;
+            actual.push(json!(finding).to_string());
         } else if checked.contains(&rule.rule) {
-            let f: Finding = serde_json::from_str(raw.get()).map_err(|_| E::Shape)?;
-            actual.push(json!({"key": f.key, "rule": f.rule, "severity": f.severity, "url": f.url, "evidence": f.evidence, "evidence_items": f.evidence_items, "details": {"classification": f.details["classification"]}}).to_string());
+            let finding: Finding<PolicyDetails> =
+                serde_json::from_str(raw.get()).map_err(|_| E::Shape)?;
+            actual.push(json!(finding).to_string());
         }
     }
     let mut expected = Vec::new();
@@ -250,4 +269,19 @@ pub fn check_compatibility_findings(input: &[u8], deadline: Instant) -> Result<(
         return Err(E::SemanticMismatch);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+
+    #[test]
+    fn nullable_status_is_required_and_unselected_fields_are_skipped() {
+        let mut fields = json!({"status":null,"bytes":123,"ttfb_ms":80,"words":0,"dom_nodes":0,"observation_count":1,"extension":{"future":true}});
+        let details: LegacyDetails = serde_json::from_value(fields.clone()).unwrap();
+        assert_eq!(details.status, None);
+        assert!(json!(details).get("extension").is_none());
+        fields.as_object_mut().unwrap().remove("status");
+        assert!(serde_json::from_value::<LegacyDetails>(fields).is_err());
+    }
 }
