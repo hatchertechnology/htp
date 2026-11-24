@@ -102,6 +102,16 @@ select tests.expect_state('service_role cannot update committed schema4 row',
 select tests.expect_state('service_role cannot delete committed schema4 row',
   format('delete from public.seosmith_audits where delivery_id = %L::uuid', :'delivery_id'), '42501');
 reset role;
+-- The append-only trigger is row-level and does not fire on TRUNCATE. The
+-- prototype revokes TRUNCATE from service_role so the retained provenance table
+-- cannot be emptied under the API role (review Pi). This is a static privilege
+-- check; no destructive TRUNCATE was executed.
+select tests.assert(not has_table_privilege('service_role', 'public.seosmith_audits', 'TRUNCATE'),
+                    'service_role cannot truncate audits');
+select tests.assert(not has_table_privilege('service_role', 'public.websites', 'TRUNCATE'),
+                    'service_role cannot truncate websites');
+select tests.assert(not has_table_privilege('service_role', 'public.seosmith_bindings', 'TRUNCATE'),
+                    'service_role cannot truncate bindings');
 select tests.assert_eq((select raw_report from public.seosmith_audits where delivery_id = :'delivery_id'::uuid),
                        :'raw', 'schema4 row unchanged after denied mutation');
 select gen_random_uuid() as dlegacy \gset

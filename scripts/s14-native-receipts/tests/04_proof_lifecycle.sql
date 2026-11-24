@@ -197,4 +197,120 @@ select htp_s14_private.commit_worker_v1(:'token', :'dref'::uuid, :'rawref_sha', 
 select tests.assert((:'cref'::jsonb->>'accepted')::boolean, 'refreshed proof commits');
 select tests.assert(htp_s14_private.release_worker_slot(), 'slot released after refresh');
 reset role;
+
+-- Expired refresh is an admission: it must obey the same live caps as a new
+-- proof. A full binding cannot be exceeded by reviving an expired row (R1).
+select gen_random_uuid() as dq1 \gset
+select gen_random_uuid() as dq2 \gset
+select gen_random_uuid() as dq3 \gset
+select replace(:'raw', :'delivery_id', :'dq1') as rawq1 \gset
+select replace(:'raw', :'delivery_id', :'dq2') as rawq2 \gset
+select replace(:'raw', :'delivery_id', :'dq3') as rawq3 \gset
+select encode(sha256(convert_to(:'rawq1', 'UTF8')), 'hex') as rawq1_sha \gset
+select encode(sha256(convert_to(:'rawq2', 'UTF8')), 'hex') as rawq2_sha \gset
+select encode(sha256(convert_to(:'rawq3', 'UTF8')), 'hex') as rawq3_sha \gset
+set role htp_s14_proof_writer;
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'dq1'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        :'rawq1_sha', octet_length(:'rawq1'), :'summary_sha'),
+    :'summary_text') as pq1 \gset
+reset role;
+select (:'pq1'::jsonb->>'proof_id') as pq1_id \gset
+set role htp_s14_operator;
+update htp_s14_private.pending_proofs
+  set expires_at = clock_timestamp() - interval '1 second'
+  where proof_id = :'pq1_id'::uuid;
+reset role;
+set role htp_s14_proof_writer;
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'dq2'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        :'rawq2_sha', octet_length(:'rawq2'), :'summary_sha'),
+    :'summary_text') as pq2 \gset
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'dq3'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        :'rawq3_sha', octet_length(:'rawq3'), :'summary_sha'),
+    :'summary_text') as pq3 \gset
+reset role;
+select tests.assert_eq(
+  (select count(*)::text from htp_s14_private.pending_proofs
+    where website_id = :'website_id'::uuid and expires_at > clock_timestamp()),
+  '2', 'binding already at live cap');
+set role htp_s14_proof_writer;
+select tests.expect_state('expired refresh cannot exceed binding cap',
+  format('select htp_s14_private.persist_proof_v1(tests.proof_context(%L::uuid, %L::uuid, 1, %L, %L, octet_length(%L), %L), %L)',
+         :'dq1', :'website_id', 'example.com', :'rawq1_sha', :'rawq1', :'summary_sha', :'summary_text'),
+  '53400');
+reset role;
+select tests.assert_eq(
+  (select count(*)::text from htp_s14_private.pending_proofs where website_id = :'website_id'::uuid),
+  '3', 'binding refresh denial leaves rows unchanged');
+select tests.assert(
+  (select expires_at <= clock_timestamp() from htp_s14_private.pending_proofs where proof_id = :'pq1_id'::uuid),
+  'expired row not revived');
+-- Unexpired identical reuse is not an admission and remains allowed at the cap.
+set role htp_s14_proof_writer;
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'dq2'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        :'rawq2_sha', octet_length(:'rawq2'), :'summary_sha'),
+    :'summary_text') as pq2b \gset
+reset role;
+select tests.assert((:'pq2b'::jsonb->>'reused')::boolean, 'unexpired reuse still allowed at cap');
+select tests.assert_eq(:'pq2b'::jsonb->>'proof_id', :'pq2'::jsonb->>'proof_id', 'unexpired reuse keeps proof id');
+set role htp_s14_operator;
+delete from htp_s14_private.pending_proofs;
+reset role;
+select tests.assert_eq((select count(*)::text from htp_s14_private.pending_proofs), '0', 'binding quota refresh state cleared');
+
+-- A refresh when eight other live proofs exist cannot make nine globally.
+select gen_random_uuid() as dg1 \gset
+select replace(:'raw', :'delivery_id', :'dg1') as rawg1 \gset
+select encode(sha256(convert_to(:'rawg1', 'UTF8')), 'hex') as rawg1_sha \gset
+set role htp_s14_proof_writer;
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'dg1'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        :'rawg1_sha', octet_length(:'rawg1'), :'summary_sha'),
+    :'summary_text') as pg1 \gset
+reset role;
+select (:'pg1'::jsonb->>'proof_id') as pg1_id \gset
+set role htp_s14_operator;
+update htp_s14_private.pending_proofs
+  set expires_at = clock_timestamp() - interval '1 second'
+  where proof_id = :'pg1_id'::uuid;
+reset role;
+set role htp_s14_proof_writer;
+select count(*) as created from (
+  select htp_s14_private.persist_proof_v1(
+    tests.proof_context(gen_random_uuid(), w.wid, 1, w.fqdn,
+      encode(sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'hex'),
+      octet_length(:'raw'), :'summary_sha'),
+    :'summary_text') as p
+  from (values
+    ('00000000-0000-4000-8000-0000000000e1'::uuid, 'w1.example.com'),
+    ('00000000-0000-4000-8000-0000000000e2'::uuid, 'w2.example.com'),
+    ('00000000-0000-4000-8000-0000000000e3'::uuid, 'w3.example.com'),
+    ('00000000-0000-4000-8000-0000000000e4'::uuid, 'w4.example.com')
+  ) w(wid, fqdn)
+  cross join generate_series(1, 2)
+) s \gset
+reset role;
+select tests.assert_eq(:'created', '8', 'eight live proofs for global refresh cap');
+select tests.assert_eq(
+  (select count(*)::text from htp_s14_private.pending_proofs where expires_at > clock_timestamp()),
+  '8', 'global live count at cap');
+set role htp_s14_proof_writer;
+select tests.expect_state('expired refresh cannot exceed global cap',
+  format('select htp_s14_private.persist_proof_v1(tests.proof_context(%L::uuid, %L::uuid, 1, %L, %L, octet_length(%L), %L), %L)',
+         :'dg1', :'website_id', 'example.com', :'rawg1_sha', :'rawg1', :'summary_sha', :'summary_text'),
+  '53400');
+reset role;
+select tests.assert_eq(
+  (select count(*)::text from htp_s14_private.pending_proofs),
+  '9', 'global refresh denial leaves rows unchanged');
+select tests.assert(
+  (select expires_at <= clock_timestamp() from htp_s14_private.pending_proofs where proof_id = :'pg1_id'::uuid),
+  'expired row not revived');
+set role htp_s14_operator;
+delete from htp_s14_private.pending_proofs;
+reset role;
+select tests.assert_eq((select count(*)::text from htp_s14_private.pending_proofs), '0', 'global quota refresh state cleared');
 select 'proof-lifecycle ok' as result;

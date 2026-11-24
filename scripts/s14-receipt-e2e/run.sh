@@ -18,7 +18,11 @@ native="${S14_NATIVE_RECEIPTS_DIR:-$root/scripts/s14-native-receipts}"
 
 # --- Pins (must match the published artifacts) -------------------------------
 RECEIVER_COMMIT="4561cfda4aafc6a56d428dbdb8cc1916e8d91ed4"   # HTP PR84
-NATIVE_COMMIT="4eb7e1e91f341f9116321999542acc0ed40e0080"     # corrected SQL prototype (reviews A/B)
+# Native SQL inputs are pinned by content digest, not by a self-referential
+# commit hash. The checks below fail closed on a substituted or edited prototype.
+NATIVE_SCHEMA_SHA="ef73e5352eb7e66f3f4fd8ebbe5c0005bbeaa3ac113a80c28517a5342a7e00ea"
+NATIVE_SEED_SHA="6f5dc98710bc33f63974641fe08cdd5769372ed13e4fa52bc5cf0d2c129321f4"
+NATIVE_HELPERS_SHA="07a5ce4fb1ed823893d6087f1626c254f44ab71b226382be4297a328630c0fa2"
 RECEIVER_WORKTREE="${S14_RECEIVER_WORKTREE:-$root/../w1-s14-receiver-foundation}"
 GENUINE_SOURCE_REL="crates/s14-receiver/tests/fixtures/v4-candidate-complete.json"
 GENUINE_SOURCE_SHA="2c59c8eff03997d98f7ad1c49d513a030faf6bd37fa3edbee52e76d8606e25a1"
@@ -118,9 +122,15 @@ done
 # --- 2. Reuse the prototype schema/seed/helpers, then run the genuine pairing --
 [[ -f "$native/schema.sql" && -f "$native/seed.sql" && -f "$native/tests_helpers.sql" ]] \
   || { echo "native receipts prototype not found at $native" >&2; exit 1; }
-native_head="$(git -C "$root" log -1 --format=%H -- "$native")"
-[[ "$native_head" == "$NATIVE_COMMIT" ]] \
-  || echo "note: $native last changed at $native_head (pin $NATIVE_COMMIT)" >&2
+check_native_input() {
+  local file="$1" expected="$2" actual
+  actual="$(sha256sum "$native/$file" | cut -d' ' -f1)"
+  [[ "$actual" == "$expected" ]] \
+    || { echo "native input digest mismatch: $file expected=$expected actual=$actual" >&2; exit 1; }
+}
+check_native_input schema.sql "$NATIVE_SCHEMA_SHA"
+check_native_input seed.sql "$NATIVE_SEED_SHA"
+check_native_input tests_helpers.sql "$NATIVE_HELPERS_SHA"
 
 psql_base=(podman exec -i "$pg" psql -U supabase_admin -d postgres -X -q -v ON_ERROR_STOP=1)
 psql_vars=(

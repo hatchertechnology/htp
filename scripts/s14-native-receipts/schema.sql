@@ -336,20 +336,22 @@ create function htp_s14_private.release_worker_slot()
 returns boolean language plpgsql security definer set search_path = '' as $$
 declare
   slot_key bigint := hashtextextended('htp-s14-worker-slot-v1', 0);
-  held integer;
   released integer := 0;
 begin
-  -- Count this session's holds first so the drain never calls pg_advisory_unlock
-  -- on an unheld lock (which raises a WARNING).
-  select count(*) into held
-    from pg_locks l
+  -- PostgreSQL reports one pg_locks row per session/key even when a session
+  -- acquired the same advisory lock more than once; the extra acquisitions are
+  -- an internal count. Recheck presence after each successful unlock so every
+  -- reentrant hold is drained without unlocking an empty slot (review R2).
+  while exists (
+    select 1 from pg_locks l
     where l.locktype = 'advisory' and l.pid = pg_backend_pid() and l.granted and l.objsubid = 1
       and l.classid = ((slot_key >> 32) & 4294967295)::oid
-      and l.objid   = (slot_key & 4294967295)::oid;
-  while held > 0 loop
-    perform pg_advisory_unlock(slot_key);
+      and l.objid   = (slot_key & 4294967295)::oid
+  ) loop
+    if not pg_advisory_unlock(slot_key) then
+      exit;
+    end if;
     released := released + 1;
-    held := held - 1;
   end loop;
   return released > 0;
 end $$;
@@ -364,6 +366,7 @@ declare
   ctx jsonb := p_context;
   s_sha text;
   existing record;
+  existing_found boolean;
   binding_pending integer;
   global_pending integer;
   new_id uuid;
@@ -414,10 +417,10 @@ begin
   end if;
   -- Identical scoped tuple, whether or not it has expired. An unexpired row is
   -- reused without extending its expiry. An expired row is refreshed in place
-  -- (new created_at/expires_at only, same tuple and proof_id); this is bounded
-  -- because the unique scoped index means no second row is created and the
-  -- pending table cannot grow, and it lets a legitimate validator retry after
-  -- the 300 s TTL succeed instead of hitting a spurious 23505 (review F2).
+  -- (new created_at/expires_at only, same tuple and proof_id) only when the
+  -- live pending caps still admit it; reviving a row is an admission just like
+  -- inserting a new one. This is bounded by the unique scoped index and the
+  -- same 2-per-binding / 8-global live counts (review R1).
   select * into existing
     from htp_s14_private.pending_proofs pp
     where pp.delivery_id        = (ctx->>'delivery_id')::uuid
@@ -432,16 +435,11 @@ begin
       and pp.validator_revision = (ctx->>'validator_revision')::integer
       and pp.validator_build    = ctx->>'validator_build'
       and pp.summary_sha256     = ctx->>'summary_sha256';
-  if found then
+  existing_found := found;
+  if existing_found then
     if existing.expires_at > clock_timestamp() then
       return jsonb_build_object('proof_id', existing.proof_id, 'expires_at', existing.expires_at, 'reused', true);
     end if;
-    update htp_s14_private.pending_proofs pp
-      set created_at = clock_timestamp(),
-          expires_at = clock_timestamp() + interval '300 seconds'
-      where pp.proof_id = existing.proof_id
-      returning pp.proof_id, pp.expires_at into new_id, new_exp;
-    return jsonb_build_object('proof_id', new_id, 'expires_at', new_exp, 'reused', false, 'refreshed', true);
   end if;
   select count(*) into binding_pending
     from htp_s14_private.pending_proofs pp
@@ -453,6 +451,14 @@ begin
     from htp_s14_private.pending_proofs pp where pp.expires_at > clock_timestamp();
   if global_pending >= 8 then
     raise exception 'proof_quota_global' using errcode = '53400';
+  end if;
+  if existing_found then
+    update htp_s14_private.pending_proofs pp
+      set created_at = clock_timestamp(),
+          expires_at = clock_timestamp() + interval '300 seconds'
+      where pp.proof_id = existing.proof_id
+      returning pp.proof_id, pp.expires_at into new_id, new_exp;
+    return jsonb_build_object('proof_id', new_id, 'expires_at', new_exp, 'reused', false, 'refreshed', true);
   end if;
   new_exp := clock_timestamp() + interval '300 seconds';
   insert into htp_s14_private.pending_proofs (
@@ -757,6 +763,10 @@ revoke all on all functions in schema htp_s14_private from public;
 revoke all on schema htp_s14_private from public, anon, authenticated, service_role;
 revoke all on public.websites, public.seosmith_bindings, public.seosmith_audits from public, anon, authenticated;
 grant all on public.websites, public.seosmith_bindings, public.seosmith_audits to service_role;
+-- The ALL grant includes TRUNCATE. Revoke it so the append-only UPDATE/DELETE
+-- trigger cannot be bypassed by truncating the retained provenance table
+-- (review Pi). This is a local prototype privilege, not a hosted migration.
+revoke truncate on public.websites, public.seosmith_bindings, public.seosmith_audits from service_role;
 
 grant execute on function htp_s14_private.acquire_worker_slot_preflight(text, uuid) to htp_s14_ingress;
 grant execute on function htp_s14_private.commit_worker_v1(text, uuid, text, text, uuid)  to htp_s14_ingress;

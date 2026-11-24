@@ -21,10 +21,10 @@ the pins and the receiver's own `s14-saved-summary-v1/manifest.json`.
 
 ## Pins
 
-| Component | Commit / path |
+| Component | Pin |
 | --- | --- |
-| Receiver (HTP PR84, draft) | `4561cfda4aafc6a56d428dbdb8cc1916e8d91ed4` in adjacent worktree `w1-s14-receiver-foundation` |
-| Corrected SQL prototype | `4eb7e1e91f341f9116321999542acc0ed40e0080` (`scripts/s14-native-receipts`, reused unmodified; reviews A/B fixes on top of `fcc1ce1`) |
+| Receiver (HTP PR84, draft) | commit `4561cfda4aafc6a56d428dbdb8cc1916e8d91ed4` in adjacent worktree `w1-s14-receiver-foundation` |
+| Native SQL prototype | content digests enforced by `run.sh`: `schema.sql` `ef73e5352eb7e66f3f4fd8ebbe5c0005bbeaa3ac113a80c28517a5342a7e00ea`, `seed.sql` `6f5dc98710bc33f63974641fe08cdd5769372ed13e4fa52bc5cf0d2c129321f4`, `tests_helpers.sql` `07a5ce4fb1ed823893d6087f1626c254f44ab71b226382be4297a328630c0fa2` (reused unmodified; no self-referential commit pin) |
 | Genuine report identity | `request_id=00000000-0000-4000-8000-000000000001`, `website_id=00000000-0000-4000-8000-000000000002`, `binding_generation=1`, `fqdn=example.com` |
 
 The genuine report's `website_id`, `binding_generation` and `fqdn` already match
@@ -86,17 +86,20 @@ published `saved_summary` example.
   `fcc1ce1` required a fix for the hard-coded `(4,'s14-url-1')` revision fence
   (F1) and the expired identical re-persist path (F2), a decision and trigger for
   schema-4 UPDATE/DELETE immutability (F3), row-kind identity on committed retry
-  (F4) and the session-slot lifecycle (F5). Those landed at `4eb7e1e`; this
-  fixture was re-run against the corrected prototype and its final release
-  assertion now expects the non-stacking, single-release slot.
+  (F4) and the session-slot lifecycle (F5). Those landed at `4eb7e1e`. The later
+  Sol/Pi review of `91dd557` added live-cap checks to expired refresh, real
+  reentrant-lock drain semantics, and a `service_role` `TRUNCATE` revocation;
+  this fixture was re-run against the corrected prototype and its final release
+  assertion expects the non-stacking, single-release slot.
 - **SQL cannot prove semantic correspondence.** The receiver derivation
   establishes that the summary belongs to the retained report; SQL only stores
   and returns the opaque bounded bytes and verifies their digest/size. This
   matches the accepted "API compromise can mint proofs" boundary.
 - **Single session.** The ingress session advisory lock now holds at most once
-  per session (a repeated preflight does not stack) and one release drains every
-  hold; the fixture asserts that on teardown. No cross-process race, backend
-  loss or HA behaviour is claimed.
+  per session (a repeated preflight does not stack) and release rechecks actual
+  lock presence to drain repeated/re-entrant holds; the fixture asserts the
+  ordinary single-release teardown. No cross-process race, backend loss or HA
+  behaviour is claimed.
 - **No hosted operation.** No migration, grant, endpoint, PostgREST exposure,
   receiver route, schema activation, credential, network path, subagent, push or
   merge is exercised. The receiver route remains unconditionally unavailable and
