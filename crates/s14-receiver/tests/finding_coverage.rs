@@ -49,6 +49,14 @@ fn remove_finding(report: &mut Value, rule: &str) {
     let position = findings.iter().position(|f| f["rule"] == rule).unwrap();
     findings.remove(position);
 }
+fn coverage_row_mut<'a>(report: &'a mut Value, category: &str, rule: &str) -> &'a mut Value {
+    report["policy_guidance"]["candidate"]["coverage"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r["category"] == category && r["rule_id"] == rule)
+        .unwrap()
+}
 
 #[test]
 fn producer_fixture_bytes_are_pinned() {
@@ -419,4 +427,109 @@ fn producer_fixtures_pass_all_existing_receiver_checks() {
             "{name} finding_coverage"
         );
     }
+}
+
+#[test]
+fn policy_rule_claim_uses_reconstructed_coverage_rows() {
+    // A normal generated policy row verifies for its own rule.
+    let bytes = fixture_bytes("complete-missing-h1");
+    let verified = check_bytes(&bytes, "short_title").unwrap();
+    assert_eq!(verified.coverage, Coverage::CompleteVerified);
+    assert_eq!(verified.reported_findings, 1);
+
+    // The supplied row labels/counts are not trusted: keeping
+    // `complete:true`/`omitted:0` but changing a retained count or outcome
+    // distribution is caught by independent reconstruction and fails closed.
+    for (field, value) in [
+        ("emitted", json!(0)),
+        ("outcomes", json!({"advisory_not_triggered": 1})),
+        ("eligibility_counts", json!({"ineligible": 1})),
+    ] {
+        let mut report = fixture("complete-missing-h1");
+        coverage_row_mut(&mut report, "advisory", "short_title")[field] = value;
+        assert_eq!(
+            check(&report, "short_title").unwrap_err(),
+            InspectionError::SemanticMismatch,
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn missing_supplied_policy_row_cannot_pass_vacuously() {
+    // Rename the `short_title` row so the 13-row array has no row for the
+    // queried policy rule. `check_adequate` would pass vacuously; the pinned
+    // policy catalogue forces the reconstruction, which rejects the tamper.
+    let mut report = fixture("complete-missing-h1");
+    coverage_row_mut(&mut report, "advisory", "short_title")["rule_id"] = json!("long_title");
+    assert_eq!(
+        check(&report, "short_title").unwrap_err(),
+        InspectionError::SemanticMismatch
+    );
+    // The global claim is blocked by the same row reconstruction.
+    assert_eq!(
+        check(&report, "missing_h1").unwrap_err(),
+        InspectionError::SemanticMismatch
+    );
+}
+
+#[test]
+fn missing_or_malformed_omitted_is_not_zero() {
+    // A missing `omitted` member is never treated as zero.
+    let mut missing = fixture("complete-missing-h1");
+    coverage_row_mut(&mut missing, "advisory", "short_title")
+        .as_object_mut()
+        .unwrap()
+        .remove("omitted");
+    assert_eq!(
+        check(&missing, "short_title").unwrap().coverage,
+        Coverage::UnknownPartial
+    );
+    // Non-numeric, positive and negative counts are all not a verified zero.
+    for value in [json!("0"), json!(1), json!(-1)] {
+        let mut report = fixture("complete-missing-h1");
+        coverage_row_mut(&mut report, "advisory", "short_title")["omitted"] = value;
+        assert_eq!(
+            check(&report, "short_title").unwrap().coverage,
+            Coverage::UnknownPartial
+        );
+    }
+}
+
+#[test]
+fn missing_coverage_array_is_shape() {
+    let mut report = fixture("complete-missing-h1");
+    report["policy_guidance"]["candidate"]
+        .as_object_mut()
+        .unwrap()
+        .remove("coverage");
+    assert_eq!(
+        check(&report, "short_title").unwrap_err(),
+        InspectionError::Shape
+    );
+}
+
+#[test]
+fn incomplete_later_policy_row_keeps_rule_unknown() {
+    // `noindex` carries an observation row and a policy-violation row. An
+    // omission in the later row makes the rule unknown even when the first row
+    // is complete, matching the producer's per-row accounting.
+    let mut report = fixture("complete-missing-h1");
+    let row = coverage_row_mut(&mut report, "policy_violation", "noindex");
+    row["complete"] = json!(false);
+    row["omitted"] = json!(1);
+    let result = check(&report, "noindex").unwrap();
+    assert_eq!(result.coverage, Coverage::UnknownPartial);
+    assert_eq!(result.audit, Coverage::UnknownPartial);
+}
+
+#[test]
+fn valid_partial_result_still_verifies_a_policy_rule() {
+    // A valid generated partial report keeps a verified item-local policy row
+    // while the global audit stays unknown.
+    let bytes = fixture_bytes("partial-clean-h1");
+    let result = check_bytes(&bytes, "noindex").unwrap();
+    assert_eq!(result.coverage, Coverage::CompleteVerified);
+    assert_eq!(result.audit, Coverage::UnknownPartial);
+    assert_eq!(result.reported_findings, 0);
 }

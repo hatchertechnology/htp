@@ -159,11 +159,23 @@ truncated. Deliberately aligned with the pinned producer, that prerequisite does
 not require a completed crawl, so a complete local check survives an unrelated
 partial external edge and remains scoped to retained pages. Every policy row for
 the rule must also be complete; a rule can carry several rows (for example
-`noindex` and `http_redirect` observation plus policy-violation rows). Graph rules
+`noindex` and `http_redirect` observation plus policy-violation rows). The
+supplied row `complete`/`omitted` labels and counts are not trusted on their
+own: before a per-rule policy claim or a global audit claim is certified, the
+candidate manifest and coverage rows are independently rebuilt from the
+retained pages and links with `check_reconstructed_rules` and
+`check_consistency`, including record/observation caps and omission states. A
+missing, renamed, miscounted or otherwise malformed row fails closed, and a
+queried policy rule is forced through the pinned policy catalogue so a removed
+supplied row cannot pass vacuously. Graph rules
 need that row check plus actual retained-graph traversal: internal link targets,
 resource relationships, redirects, canonicals and alternates must all be
 observed; external targets count only when external checking is enabled and the
-target is retained; missing or ambiguous targets stay unknown. `audit: complete`
+target is retained; missing or ambiguous targets stay unknown. Traversal follows
+the pinned producer gates exactly: `html` requires a 2xx status and an HTML
+media type, extracted links are consulted only for successful HTML pages, and
+redirect, canonical, alternate and resource-relationship targets are checked on
+every retained page, including non-HTML 301 responses and resources. `audit: complete`
 additionally needs every catalogue check complete, a completed frontier-exhausted
 fully-covered crawl including the seed page and all resources observed, unique
 page identities, and full-population equality. Absent

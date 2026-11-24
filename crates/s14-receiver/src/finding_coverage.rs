@@ -2,7 +2,10 @@
 //!
 //! The top-level `finding_coverage` extension is a producer *declaration*. The
 //! receiver independently recomputes the pinned audit + policy finding
-//! population for the retained pages and compares it, including multiplicity.
+//! population for the retained pages and compares it, including multiplicity,
+//! and independently rebuilds the candidate coverage rows before certifying a
+//! per-rule policy or global claim rather than trusting their supplied
+//! `complete`/`omitted` labels and counts.
 //! An absent extension, an unsupported version, an absent check or an
 //! unverifiable prerequisite means the corresponding absence claim is unknown;
 //! positive observations always stay visible. A verified `complete` check whose
@@ -98,17 +101,20 @@ const GRAPH_RULES: &[&str] = &[
 ];
 
 fn html(p: &Value) -> bool {
-    p["content_type"].as_str().is_some_and(|c| {
-        matches!(
-            c.split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase()
-                .as_str(),
-            "text/html" | "application/xhtml+xml" | "application/vnd.wap.xhtml+xml"
-        )
-    })
+    p["status"]
+        .as_u64()
+        .is_some_and(|s| (200..300).contains(&s))
+        && p["content_type"].as_str().is_some_and(|c| {
+            matches!(
+                c.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "text/html" | "application/xhtml+xml" | "application/vnd.wap.xhtml+xml"
+            )
+        })
 }
 
 /// Strict successful-HTML observation used for graph targets and the seed.
@@ -238,21 +244,24 @@ fn graph_sources_adequate(v: &Value, deadline: Instant) -> Result<bool, E> {
         if Instant::now() >= deadline {
             return Err(E::Deadline);
         }
-        if p["is_resource"].as_bool() != Some(false) || !html(p) {
-            continue;
-        }
         let page_url = p["url"].as_str().ok_or(E::Shape)?;
-        for link in p["links"].as_array().ok_or(E::Shape)? {
-            let target = link["url"].as_str().ok_or(E::Shape)?;
-            let external =
-                url::Url::parse(target).is_ok_and(|u| u.host_str() != seed_url.host_str());
-            let observed = page_target_observed(pages, target);
-            if external {
-                if !check_external || !observed {
+        // Links are extracted only from successful HTML responses. Redirects,
+        // canonicals, alternates and resource relationships are still evaluated
+        // on every retained page, including a non-HTML 301 and resources, so a
+        // response with no content type cannot hide an unresolved target.
+        if p["is_resource"].as_bool() == Some(false) && html(p) {
+            for link in p["links"].as_array().ok_or(E::Shape)? {
+                let target = link["url"].as_str().ok_or(E::Shape)?;
+                let external =
+                    url::Url::parse(target).is_ok_and(|u| u.host_str() != seed_url.host_str());
+                let observed = page_target_observed(pages, target);
+                if external {
+                    if !check_external || !observed {
+                        return Ok(false);
+                    }
+                } else if !observed {
                     return Ok(false);
                 }
-            } else if !observed {
-                return Ok(false);
             }
         }
         for relationship in p["relationships"].as_array().ok_or(E::Shape)? {
@@ -314,6 +323,18 @@ fn global_adequate(v: &Value, deadline: Instant) -> Result<bool, E> {
         return Ok(false);
     }
     Ok(coverage_rows(v)?.iter().all(row_complete))
+}
+
+/// True when the pinned policy catalogue defines at least one candidate
+/// coverage row for `rule`. This is read from the embedded registry, not the
+/// supplied coverage array, so a removed or renamed supplied row cannot decide
+/// that no reconstruction is needed. Audit-only catalogue rules have no policy
+/// row and rest on the reconstructed finding population instead.
+fn policy_rule(rule: &str) -> Result<bool, E> {
+    let registry: Value =
+        serde_json::from_str(include_str!("registry.json")).map_err(|_| E::Shape)?;
+    let rules = registry["manifest_rules"].as_array().ok_or(E::Shape)?;
+    Ok(rules.iter().any(|r| r["rule_id"] == rule))
 }
 
 /// Validate the extension shape before interpreting absence. Returns `false`
@@ -399,9 +420,15 @@ fn expected_for(
 /// Verifies a v1 `finding_coverage` claim for `rule_id` against the pinned
 /// audit + policy population recomputed from retained source.
 ///
+/// Before a claim is certified, the candidate manifest and coverage rows are
+/// independently reconstructed from the retained pages and links (reusing
+/// `check_consistency` and `check_reconstructed_rules`) rather than trusted
+/// from their supplied `complete`/`omitted` labels and counts.
+///
 /// # Errors
-/// Returns inspection errors, a malformed extension (`Shape`) or a `complete`
-/// claim contradicted by population equality (`SemanticMismatch`).
+/// Returns inspection errors, a malformed extension (`Shape`), or a `complete`
+/// claim contradicted by row reconstruction or population equality
+/// (`SemanticMismatch`).
 pub fn finding_coverage(
     input: &[u8],
     rule_id: &str,
@@ -448,6 +475,19 @@ pub fn finding_coverage(
     if !rule_adequate && !audit_adequate {
         return Ok(result);
     }
+    // The supplied candidate coverage rows are an unauthenticated producer
+    // declaration. Before certifying any claim, independently reconstruct the
+    // rows that back it: `check_reconstructed_rules` rebuilds every manifest and
+    // coverage row from the retained pages and links, including the 512/128
+    // caps and omission states, and `check_consistency` proves the catalog and
+    // count arithmetic. A per-rule policy claim additionally needs the pinned
+    // policy row set, so a removed or renamed row cannot pass vacuously. An
+    // audit-only rule has no policy row and rests on the full-population
+    // reconstruction below.
+    if audit_adequate || (rule_adequate && policy_rule(rule_id)?) {
+        crate::check_consistency(input, deadline)?;
+        crate::check_reconstructed_rules(input, deadline)?;
+    }
     let expected = full_population::expected_population(input, deadline)?;
     if rule_adequate {
         let retained = retained_matching(&report, rule_id)?;
@@ -468,4 +508,140 @@ pub fn finding_coverage(
         result.audit = Coverage::CompleteVerified;
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    fn complete() -> Value {
+        projection::project(include_bytes!(
+            "../tests/fixtures/s14-finding-coverage-v1/complete-missing-h1.json"
+        ))
+        .unwrap()
+    }
+    fn deadline() -> Instant {
+        Instant::now() + Duration::from_secs(30)
+    }
+    fn page(url: &str, status: u64, content_type: &str) -> Value {
+        json!({
+            "url": url,
+            "is_resource": false,
+            "status": status,
+            "error": null,
+            "blocked_by_robots": false,
+            "extraction_truncated": false,
+            "content_type": content_type,
+            "links": [],
+            "relationships": [],
+            "redirect": null,
+            "refresh_target": null,
+            "canonical": null,
+            "alternates": []
+        })
+    }
+
+    #[test]
+    fn non_html_page_targets_are_graph_checked() {
+        // Producer parity: a non-HTML 301 is skipped only for extracted links;
+        // its redirect, canonical, alternate and resource relationship targets
+        // are still checked.
+        for field in ["redirect", "canonical", "alternate", "relationship"] {
+            let mut v = complete();
+            let mut old = page("https://example.com/old", 301, "");
+            match field {
+                "redirect" => old["redirect"] = json!("https://example.com/unretained"),
+                "canonical" => old["canonical"] = json!("https://example.com/unretained"),
+                "alternate" => {
+                    old["alternates"] = json!([
+                        {"language": "fr", "url": "https://example.com/unretained"}
+                    ]);
+                }
+                "relationship" => {
+                    old["relationships"] = json!([
+                        {"url": "https://example.com/a.css", "resource": true}
+                    ]);
+                }
+                _ => unreachable!(),
+            }
+            v["pages"].as_array_mut().unwrap().push(old);
+            assert!(!graph_sources_adequate(&v, deadline()).unwrap(), "{field}");
+        }
+    }
+
+    #[test]
+    fn non_success_html_links_are_not_graph_edges() {
+        // `html()` is status-based, so a 404 text/html response is an observed
+        // non-HTML page: its links are not extracted and do not block graph
+        // adequacy, matching the pinned producer predicate.
+        let mut v = complete();
+        let mut gone = page("https://example.com/gone", 404, "text/html");
+        gone["links"] = json!([{"url": "https://outside.example/missing"}]);
+        v["pages"].as_array_mut().unwrap().push(gone);
+        assert!(graph_sources_adequate(&v, deadline()).unwrap());
+    }
+
+    #[test]
+    fn unresolved_targets_block_graph_adequacy() {
+        for field in [
+            "redirect",
+            "refresh_target",
+            "canonical",
+            "alternate",
+            "relationship",
+        ] {
+            let mut v = complete();
+            {
+                let p = &mut v["pages"][0];
+                match field {
+                    "redirect" => p["redirect"] = json!("https://example.com/unretained"),
+                    "refresh_target" => {
+                        p["refresh_target"] = json!("https://example.com/unretained");
+                    }
+                    "canonical" => p["canonical"] = json!("https://example.com/unretained"),
+                    "alternate" => {
+                        p["alternates"] = json!([
+                            {"language": "fr", "url": "https://example.com/unretained"}
+                        ]);
+                    }
+                    "relationship" => {
+                        p["relationships"] = json!([
+                            {"url": "https://example.com/a.css", "resource": true}
+                        ]);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            assert!(!graph_sources_adequate(&v, deadline()).unwrap(), "{field}");
+        }
+    }
+
+    #[test]
+    fn observed_extra_page_resolves_an_internal_link() {
+        let mut v = complete();
+        v["pages"][0]["links"] = json!([{"url": "https://example.com/child"}]);
+        v["pages"].as_array_mut().unwrap().push(page(
+            "https://example.com/child",
+            200,
+            "text/html",
+        ));
+        assert!(graph_sources_adequate(&v, deadline()).unwrap());
+    }
+
+    #[test]
+    fn duplicate_page_identity_blocks_graph_adequacy() {
+        let mut v = complete();
+        let duplicate = v["pages"][0].clone();
+        v["pages"].as_array_mut().unwrap().push(duplicate);
+        assert!(!graph_sources_adequate(&v, deadline()).unwrap());
+    }
+
+    #[test]
+    fn resource_only_evidence_is_not_item_adequate() {
+        let mut v = complete();
+        v["pages"][0]["is_resource"] = json!(true);
+        assert!(!item_sources_adequate(&v, deadline()).unwrap());
+    }
 }
