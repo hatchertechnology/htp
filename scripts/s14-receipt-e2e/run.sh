@@ -18,7 +18,7 @@ native="${S14_NATIVE_RECEIPTS_DIR:-$root/scripts/s14-native-receipts}"
 
 # --- Pins (must match the published artifacts) -------------------------------
 RECEIVER_COMMIT="4561cfda4aafc6a56d428dbdb8cc1916e8d91ed4"   # HTP PR84
-NATIVE_COMMIT="fcc1ce15c999afca1decf15d006db8e5abd8ebd0"     # SQL prototype under review
+NATIVE_COMMIT="4eb7e1e91f341f9116321999542acc0ed40e0080"     # corrected SQL prototype (reviews A/B)
 RECEIVER_WORKTREE="${S14_RECEIVER_WORKTREE:-$root/../w1-s14-receiver-foundation}"
 GENUINE_SOURCE_REL="crates/s14-receiver/tests/fixtures/v4-candidate-complete.json"
 GENUINE_SOURCE_SHA="2c59c8eff03997d98f7ad1c49d513a030faf6bd37fa3edbee52e76d8606e25a1"

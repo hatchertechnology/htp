@@ -24,7 +24,7 @@ the pins and the receiver's own `s14-saved-summary-v1/manifest.json`.
 | Component | Commit / path |
 | --- | --- |
 | Receiver (HTP PR84, draft) | `4561cfda4aafc6a56d428dbdb8cc1916e8d91ed4` in adjacent worktree `w1-s14-receiver-foundation` |
-| SQL prototype under review | `fcc1ce15c999afca1decf15d006db8e5abd8ebd0` (`scripts/s14-native-receipts`, reused unmodified) |
+| Corrected SQL prototype | `4eb7e1e91f341f9116321999542acc0ed40e0080` (`scripts/s14-native-receipts`, reused unmodified; reviews A/B fixes on top of `fcc1ce1`) |
 | Genuine report identity | `request_id=00000000-0000-4000-8000-000000000001`, `website_id=00000000-0000-4000-8000-000000000002`, `binding_generation=1`, `fqdn=example.com` |
 
 The genuine report's `website_id`, `binding_generation` and `fqdn` already match
@@ -82,20 +82,21 @@ published `saved_summary` example.
 
 ## Limitations
 
-- **Prototype interface is pending revision.** Independent reviews A/B of
-  `fcc1ce1` require a fix for the hard-coded `(4,'s14-url-1')` revision fence
-  (F1) and the expired identical re-persist path (F2), and an explicit decision
-  on `service_role` UPDATE/DELETE immutability (F3). A separate worker owns that
-  prototype. This fixture exercises the committed-retry path and the standard
-  approved tuple, so it should survive those corrections, but the combined
-  result is not final until the corrected interface lands and is re-run.
+- **Prototype interface corrected and re-run.** Independent reviews A/B of
+  `fcc1ce1` required a fix for the hard-coded `(4,'s14-url-1')` revision fence
+  (F1) and the expired identical re-persist path (F2), a decision and trigger for
+  schema-4 UPDATE/DELETE immutability (F3), row-kind identity on committed retry
+  (F4) and the session-slot lifecycle (F5). Those landed at `4eb7e1e`; this
+  fixture was re-run against the corrected prototype and its final release
+  assertion now expects the non-stacking, single-release slot.
 - **SQL cannot prove semantic correspondence.** The receiver derivation
   establishes that the summary belongs to the retained report; SQL only stores
   and returns the opaque bounded bytes and verifies their digest/size. This
   matches the accepted "API compromise can mint proofs" boundary.
-- **Single session.** The ingress session advisory lock is reentrant (review
-  F5); the fixture acquires it twice and releases both holds. No cross-process
-  race, backend loss or HA behaviour is claimed.
+- **Single session.** The ingress session advisory lock now holds at most once
+  per session (a repeated preflight does not stack) and one release drains every
+  hold; the fixture asserts that on teardown. No cross-process race, backend
+  loss or HA behaviour is claimed.
 - **No hosted operation.** No migration, grant, endpoint, PostgREST exposure,
   receiver route, schema activation, credential, network path, subagent, push or
   merge is exercised. The receiver route remains unconditionally unavailable and

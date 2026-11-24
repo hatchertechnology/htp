@@ -113,6 +113,8 @@ select tests.assert_eq(:'read_result'::jsonb->>'summary', :'summary_text',
   'read summary bytes exact');
 select tests.assert_eq(:'read_result'::jsonb->>'summary_sha256', :'summary_sha',
   'read summary digest');
+select tests.assert_eq(:'read_result'::jsonb->>'summary_bytes',
+  octet_length(:'summary_text')::text, 'read summary byte length');
 select tests.assert_eq(:'read_result'::jsonb->>'validation_revision', '4', 'read revision');
 select tests.assert_eq(:'read_result'::jsonb->>'url_profile', 's14-url-1', 'read profile');
 select tests.assert_eq(:'read_result'::jsonb#>>'{revision_status,revoked_after_acceptance}', 'false',
@@ -183,9 +185,10 @@ select tests.assert_eq((select raw_report from public.seosmith_audits
 select tests.assert_eq((select count(*)::text from htp_s14_private.pending_proofs), '0',
   'no leaked proof');
 
--- The session slot was acquired twice (reentrant); release both holds.
+-- The slot is non-stacking per session: the second preflight reused the single
+-- hold, so one release drains it and a second release reports no hold.
 set role htp_s14_ingress;
-select tests.assert(htp_s14_private.release_worker_slot(), 'retry slot released');
-select tests.assert(htp_s14_private.release_worker_slot(), 'initial slot released');
+select tests.assert(htp_s14_private.release_worker_slot(), 'slot released');
+select tests.assert(not htp_s14_private.release_worker_slot(), 'slot already fully released');
 reset role;
 select 's14-receipt-e2e ok' as result;
