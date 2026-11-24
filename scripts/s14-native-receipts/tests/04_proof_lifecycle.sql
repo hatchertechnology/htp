@@ -1,0 +1,162 @@
+-- Proof persistence: idempotency without expiry extension, different bytes do
+-- not reuse a proof, per-binding/global quota, summary/scope/revision denial,
+-- DB-clock expiry and expired-only bounded cleanup.
+select :'summary' as summary_text, :'summary_sha' as summary_sha
+\gset
+select gen_random_uuid() as d1 \gset
+
+set role htp_s14_proof_writer;
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'d1'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        :'raw_sha', octet_length(:'raw'), :'summary_sha'),
+    :'summary_text') as p1 \gset
+select (:'p1'::jsonb->>'proof_id') as p1_id \gset
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'d1'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        :'raw_sha', octet_length(:'raw'), :'summary_sha'),
+    :'summary_text') as p1b \gset
+select tests.assert((:'p1b'::jsonb->>'reused')::boolean, 'identical persist reused');
+select tests.assert_eq(:'p1b'::jsonb->>'proof_id', :'p1'::jsonb->>'proof_id', 'same proof id');
+select tests.assert_eq(:'p1b'::jsonb->>'expires_at', :'p1'::jsonb->>'expires_at', 'expiry not extended');
+
+-- Different raw bytes for the same delivery never reuse the proof tuple.
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'d1'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        :'conflict_sha', octet_length(:'raw'), :'summary_sha'),
+    :'summary_text') as p2 \gset
+select tests.assert((:'p2'::jsonb->>'reused')::boolean = false, 'different bytes new proof');
+select tests.assert(:'p2'::jsonb->>'proof_id' <> :'p1'::jsonb->>'proof_id', 'distinct proof id');
+select (:'p2'::jsonb->>'proof_id') as p2_id \gset
+
+-- Third pending proof for the same binding exceeds the per-binding cap of 2.
+select tests.expect_state('per-binding proof quota',
+  format('select htp_s14_private.persist_proof_v1(tests.proof_context(%L::uuid, %L::uuid, 1, %L, %L, octet_length(%L), %L), %L)',
+         gen_random_uuid(), :'website_id', 'example.com', :'conflict_sha', :'raw', :'summary_sha', :'summary_text'),
+  '53400');
+-- Summary/context/revision/scope denials.
+select tests.expect_state('summary digest mismatch',
+  format('select htp_s14_private.persist_proof_v1(tests.proof_context(%L::uuid, %L::uuid, 1, %L, %L, octet_length(%L), %L), %L)',
+         gen_random_uuid(), :'website_id', 'example.com', :'raw_sha', :'raw', repeat('0',64), :'summary_text'),
+  '22023');
+select tests.expect_state('missing context key',
+  format('select htp_s14_private.persist_proof_v1(%L::jsonb, %L)',
+         '{"delivery_id":"x"}', :'summary_text'), '22023');
+select tests.expect_state('summary over 16 KiB',
+  format('select htp_s14_private.persist_proof_v1(tests.proof_context(%L::uuid, %L::uuid, 1, %L, %L, octet_length(%L), %L), %L)',
+         gen_random_uuid(), :'website_id', 'example.com', :'raw_sha', :'raw', :'summary_sha', repeat('x', 16385)),
+  '22023');
+select tests.expect_state('unapproved revision',
+  format('select htp_s14_private.persist_proof_v1(tests.proof_context(%L::uuid, %L::uuid, 1, %L, %L, octet_length(%L), %L, 5, %L), %L)',
+         gen_random_uuid(), :'website_id', 'example.com', :'raw_sha', :'raw', :'summary_sha', 's14-url-1', :'summary_text'),
+  '42501');
+select tests.expect_state('wrong scope fqdn',
+  format('select htp_s14_private.persist_proof_v1(tests.proof_context(%L::uuid, %L::uuid, 1, %L, %L, octet_length(%L), %L), %L)',
+         gen_random_uuid(), :'website_id', 'other.example', :'raw_sha', :'raw', :'summary_sha', :'summary_text'),
+  '42501');
+reset role;
+
+-- Expiry is evaluated with the DB clock at the commit linearization point.
+set role htp_s14_operator;
+update htp_s14_private.pending_proofs
+  set expires_at = clock_timestamp() - interval '1 second'
+  where proof_id = :'p1_id'::uuid;
+reset role;
+set role htp_s14_ingress;
+select htp_s14_private.acquire_worker_slot_preflight(:'token', :'d1'::uuid) as preflight \gset
+reset role;
+set role htp_s14_ingress;
+select tests.expect_state('expired proof cannot commit',
+  format('select htp_s14_private.commit_worker_v1(%L, %L::uuid, %L, %L, %L::uuid)',
+         :'token', :'d1', :'raw_sha', :'raw', :'p1_id'), '42501');
+reset role;
+select tests.assert_eq((select count(*)::text from public.seosmith_audits where delivery_id = :'d1'::uuid),
+                       '0', 'no row from expired proof');
+reset role;
+
+-- Cleanup deletes only expired proofs, bounded to 64.
+set role htp_s14_operator;
+select tests.expect_state('cleanup batch lower bound',
+  'select htp_s14_private.operator_cleanup_expired(0)', '22023');
+select tests.expect_state('cleanup batch upper bound',
+  'select htp_s14_private.operator_cleanup_expired(65)', '22023');
+select htp_s14_private.operator_cleanup_expired(64) as removed \gset
+reset role;
+select tests.assert(:'removed'::integer >= 1, 'expired proof removed');
+select tests.assert(not exists (select 1 from htp_s14_private.pending_proofs where proof_id = :'p1_id'::uuid),
+                    'expired proof gone');
+select tests.assert(exists (select 1 from htp_s14_private.pending_proofs where proof_id = :'p2_id'::uuid),
+                    'valid proof retained');
+
+-- Test reset of remaining valid pending state before the global-cap run.
+set role htp_s14_operator;
+delete from htp_s14_private.pending_proofs;
+reset role;
+select tests.assert_eq((select count(*)::text from htp_s14_private.pending_proofs), '0', 'pending reset');
+
+-- Raw binding is independent of the summary digest: a proof with the correct
+-- canonical summary but the wrong source digest or source byte length cannot
+-- commit. The summary hash proves only the summary.
+select gen_random_uuid() as d9 \gset
+set role htp_s14_proof_writer;
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'d9'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        repeat('a', 64), octet_length(:'raw'), :'summary_sha'),
+    :'summary_text') as pa \gset
+select htp_s14_private.persist_proof_v1(
+    tests.proof_context(:'d9'::uuid, :'website_id'::uuid, 1, 'example.com',
+                        :'raw_sha', octet_length(:'raw') + 1, :'summary_sha'),
+    :'summary_text') as pb \gset
+reset role;
+select (:'pa'::jsonb->>'proof_id') as pa_id \gset
+select (:'pb'::jsonb->>'proof_id') as pb_id \gset
+set role htp_s14_ingress;
+select tests.expect_state('source digest mismatch',
+  format('select htp_s14_private.commit_worker_v1(%L, %L::uuid, %L, %L, %L::uuid)',
+         :'token', :'d9', :'raw_sha', :'raw', :'pa_id'), '42501');
+select tests.expect_state('source length mismatch',
+  format('select htp_s14_private.commit_worker_v1(%L, %L::uuid, %L, %L, %L::uuid)',
+         :'token', :'d9', :'raw_sha', :'raw', :'pb_id'), '42501');
+reset role;
+select tests.assert_eq((select count(*)::text from public.seosmith_audits where delivery_id = :'d9'::uuid),
+                       '0', 'no row from mismatched source binding');
+set role htp_s14_operator;
+delete from htp_s14_private.pending_proofs;
+reset role;
+select tests.assert_eq((select count(*)::text from htp_s14_private.pending_proofs), '0', 'raw-binding proofs cleared');
+insert into public.websites (id, owner_id, fqdn)
+  select ('00000000-0000-4000-8000-0000000000e' || i)::uuid, :'owner_id'::uuid, 'w' || i || '.example.com'
+  from generate_series(1, 5) i;
+insert into public.seosmith_bindings (website_id, token_sha256, generation, enabled)
+  select ('00000000-0000-4000-8000-0000000000e' || i)::uuid,
+         encode(sha256(convert_to('quota-token-' || i || '-000000000000000000', 'UTF8')), 'hex'), 1, true
+  from generate_series(1, 5) i;
+set role htp_s14_proof_writer;
+select count(*) as created from (
+  select htp_s14_private.persist_proof_v1(
+    tests.proof_context(gen_random_uuid(), w.wid, 1, w.fqdn,
+      encode(sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'hex'),
+      octet_length(:'raw'), :'summary_sha'),
+    :'summary_text') as p
+  from (values
+    ('00000000-0000-4000-8000-0000000000e1'::uuid, 'w1.example.com'),
+    ('00000000-0000-4000-8000-0000000000e2'::uuid, 'w2.example.com'),
+    ('00000000-0000-4000-8000-0000000000e3'::uuid, 'w3.example.com'),
+    ('00000000-0000-4000-8000-0000000000e4'::uuid, 'w4.example.com')
+  ) w(wid, fqdn)
+  cross join generate_series(1, 2)
+) s \gset
+reset role;
+select tests.assert_eq(:'created', '8', 'eight pending proofs created');
+select tests.assert_eq((select count(*)::text from htp_s14_private.pending_proofs), '8', 'global pending count');
+set role htp_s14_proof_writer;
+select tests.expect_state('global proof quota',
+  format('select htp_s14_private.persist_proof_v1(tests.proof_context(gen_random_uuid(), %L::uuid, 1, %L, %L, octet_length(%L), %L), %L)',
+         '00000000-0000-4000-8000-0000000000e5', 'w5.example.com', :'conflict_sha', :'raw', :'summary_sha', :'summary_text'),
+  '53400');
+reset role;
+-- Clear the qualification-only global-quota state for later files.
+set role htp_s14_operator;
+delete from htp_s14_private.pending_proofs;
+reset role;
+select tests.assert_eq((select count(*)::text from htp_s14_private.pending_proofs), '0', 'quota state cleared');
+select 'proof-lifecycle ok' as result;
