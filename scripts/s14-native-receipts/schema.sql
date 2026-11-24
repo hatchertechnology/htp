@@ -336,10 +336,20 @@ create function htp_s14_private.release_worker_slot()
 returns boolean language plpgsql security definer set search_path = '' as $$
 declare
   slot_key bigint := hashtextextended('htp-s14-worker-slot-v1', 0);
+  held integer;
   released integer := 0;
 begin
-  while pg_advisory_unlock(slot_key) loop
+  -- Count this session's holds first so the drain never calls pg_advisory_unlock
+  -- on an unheld lock (which raises a WARNING).
+  select count(*) into held
+    from pg_locks l
+    where l.locktype = 'advisory' and l.pid = pg_backend_pid() and l.granted and l.objsubid = 1
+      and l.classid = ((slot_key >> 32) & 4294967295)::oid
+      and l.objid   = (slot_key & 4294967295)::oid;
+  while held > 0 loop
+    perform pg_advisory_unlock(slot_key);
     released := released + 1;
+    held := held - 1;
   end loop;
   return released > 0;
 end $$;
