@@ -137,3 +137,42 @@ published schema-4 summary projection in these sources, so this function neither
 checks a summary nor claims those legacy calculations apply to schema 4. Full
 source validation, legacy finding reconstruction, summary semantics, authorization,
 provenance, service resources and independent exact-head review remain open.
+
+## Schema-4 finding coverage
+
+`finding_coverage` validates the optional top-level `finding_coverage` extension
+(`{version, audit, checks}`) and verifies an absence claim against the pinned
+producer audit + policy finding population. The `full_population` module
+independently recomputes that population from the retained pages, request scope
+and retained policy config without reading `report.findings`; it covers all 85
+pinned audit rules plus the three policy-only ids, and reproduces the policy
+retain/replace/remove transformations, keys, severities, ordered de-duplicated
+evidence (2000-item cap), detail fields and multiplicity. The extension is
+checked before absence is interpreted: unique sorted rule ids bounded by the
+88-id catalogue, known status strings, and `audit: complete` covering every
+catalogue rule as complete. A per-rule `complete` is verified only when that
+rule's prerequisite holds and its expected multiset equals the retained findings;
+a verified empty expected set is the only clean result. Item-local rules (for
+example `missing_h1`) need the page-local prerequisite only: retained pages are
+observed, a successful HTML page and the usable seed are present, and no page is
+truncated. Deliberately aligned with the pinned producer, that prerequisite does
+not require a completed crawl, so a complete local check survives an unrelated
+partial external edge and remains scoped to retained pages. Every policy row for
+the rule must also be complete; a rule can carry several rows (for example
+`noindex` and `http_redirect` observation plus policy-violation rows). Graph rules
+need that row check plus actual retained-graph traversal: internal link targets,
+resource relationships, redirects, canonicals and alternates must all be
+observed; external targets count only when external checking is enabled and the
+target is retained; missing or ambiguous targets stay unknown. `audit: complete`
+additionally needs every catalogue check complete, a completed frontier-exhausted
+fully-covered crawl including the seed page and all resources observed, unique
+page identities, and full-population equality. Absent
+extension, an unsupported version, an absent check, a malformed or omitted policy
+row, or an unverifiable prerequisite leaves absence unknown rather than clean;
+a contradicted `complete` claim fails closed with `SemanticMismatch`. Retained
+positive findings stay visible regardless of coverage, and a verified `complete`
+population is not a globally clean report. Coverage is relative to the retained
+crawl and establishes nothing about unobserved pages, true server responses,
+extraction accuracy, authenticity, authorization or provenance. The vendored
+producer fixtures under `tests/fixtures/s14-finding-coverage-v1/` are additive and
+byte-pinned; no historical fixture or service route changed.

@@ -103,6 +103,12 @@ struct Report<'a> {
     _findings: Bounded<&'a RawValue, 400_000>,
     #[serde(borrow)]
     policy_guidance: &'a RawValue,
+    // Optional schema-4 coverage extension. It is parsed and verified separately;
+    // its mere presence must not be read as an absence claim.
+    #[serde(default)]
+    #[serde(borrow)]
+    #[serde(rename = "finding_coverage")]
+    _finding_coverage: Option<&'a RawValue>,
 }
 #[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]

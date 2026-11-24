@@ -48,7 +48,8 @@ enum Kind {
 }
 use Kind::{Array, Object, Value as V};
 const LINK: &[(&str, Kind)] = &[("url", V)];
-const ALT: &[(&str, Kind)] = &[("language", V)];
+const ALT: &[(&str, Kind)] = &[("language", V), ("url", V)];
+const RELATIONSHIP: &[(&str, Kind)] = &[("url", V), ("resource", V)];
 const PAGE: &[(&str, Kind)] = &[
     ("url", V),
     ("is_resource", V),
@@ -68,6 +69,10 @@ const PAGE: &[(&str, Kind)] = &[
     ("links", Array(LINK)),
     ("robots", V),
     ("alternates", Array(ALT)),
+    ("relationships", Array(RELATIONSHIP)),
+    ("redirect", V),
+    ("refresh_target", V),
+    ("canonical", V),
 ];
 const REQUEST: &[(&str, Kind)] = &[("url", V), ("check_external_links", V)];
 const CONFIG: &[(&str, Kind)] = &[
@@ -91,6 +96,8 @@ const ROOT: &[(&str, Kind)] = &[
     ("pages", Array(PAGE)),
     ("request", Object(REQUEST)),
     ("coverage_complete", V),
+    ("outcome", V),
+    ("stop_reason", V),
     ("policy_guidance", Object(GUIDANCE)),
 ];
 
