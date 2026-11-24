@@ -3,6 +3,7 @@
 mod advisories;
 mod bindings;
 pub mod budget;
+mod compatibility;
 mod projection;
 mod raw;
 mod reconstruction;
@@ -12,6 +13,7 @@ mod shape;
 
 pub use advisories::check_scalar_advisories;
 pub use bindings::check_source_bindings;
+pub use compatibility::check_compatibility_findings;
 pub use reconstruction::{ConsistencyEvidence, check_consistency};
 pub use remaining::check_reconstructed_rules;
 pub use shape::{

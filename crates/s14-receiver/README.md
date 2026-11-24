@@ -111,3 +111,26 @@ report interval against the bounded RFC3339 subset with full fractional ordering
 The manifest hash deliberately excludes candidates; `check_reconstructed_rules`
 checks candidate populations separately. A matching scope digest binds report claims,
 not authenticated website ownership, FQDN, current binding or source truth. Inspection retains opaque JSON as borrowed raw spans; the binding check deserializes only its typed fields and ignores opaque source values. The rule checks materialize selected source and comparison fields rather than the complete report. This check is separate from admission and is not resource or cancellation qualified.
+
+## Offline compatibility finding check
+
+`check_compatibility_findings` independently enumerates the six scalar advisory
+findings and the noindex and redirect findings gated by explicit policy intent,
+using page observations and the S14 policy config. It compares their population
+and key, rule, severity, URL, evidence, evidence items and classification, and
+checks the eight legacy rules removed unconditionally by producer `policy.rs` are
+absent. It does not infer a violation from an observation or advisory. It checks
+multisets, not global ordering; additional finding/detail properties are ignored.
+The other inherited legacy findings, including their predicates, populations,
+ordering and details, are unsupported. The bounded input inspection precedes the
+check; selected finding fields and the rule projection are allocated, and neither
+peak resources nor cancellation during serde passes is qualified. It preserves the
+original receipt bytes and does not create admission authority.
+
+The retained schema-4 producer reports have no summary field. The historical
+`seosmith_legacy_summary` SQL defines counts and other summary fields for schema 1,
+and the version-4 summary wrapper accepts only schemas 1 and 2. There is no
+published schema-4 summary projection in these sources, so this function neither
+checks a summary nor claims those legacy calculations apply to schema 4. Full
+source validation, legacy finding reconstruction, summary semantics, authorization,
+provenance, service resources and independent exact-head review remain open.

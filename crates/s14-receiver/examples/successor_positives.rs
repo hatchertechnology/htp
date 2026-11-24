@@ -1,5 +1,7 @@
 //! Offline inventory of historical positive reports; not an admission test.
-use htp_s14_receiver::{check_reconstructed_rules, check_source_bindings, inspect};
+use htp_s14_receiver::{
+    check_compatibility_findings, check_reconstructed_rules, check_source_bindings, inspect,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -47,11 +49,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let inspection = inspect(&data, Instant::now() + Duration::from_secs(30)).map(|_| ());
         let rules = check_reconstructed_rules(&data, Instant::now() + Duration::from_secs(30));
         let bindings = check_source_bindings(&data, Instant::now() + Duration::from_secs(30));
-        if inspection.is_err() || rules.is_err() || bindings.is_err() {
+        let compatibility =
+            check_compatibility_findings(&data, Instant::now() + Duration::from_secs(30));
+        if inspection.is_err() || rules.is_err() || bindings.is_err() || compatibility.is_err() {
             failures += 1;
         }
         println!(
-            "{path}\t{}\t{digest}\tinspect={inspection:?}\trules={rules:?}\tbindings={bindings:?}",
+            "{path}\t{}\t{digest}\tinspect={inspection:?}\trules={rules:?}\tbindings={bindings:?}	compatibility={compatibility:?}",
             data.len()
         );
     }
