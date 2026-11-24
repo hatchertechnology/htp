@@ -121,8 +121,11 @@ and key, rule, severity, URL, evidence, evidence items and classification, and
 checks the eight legacy rules removed unconditionally by producer `policy.rs` are
 absent. It does not infer a violation from an observation or advisory. It checks
 multisets, not global ordering; additional finding/detail properties are ignored.
-The other inherited legacy findings, including their predicates, populations,
-ordering and details, are unsupported. The bounded input inspection precedes the
+It also reconstructs inherited `deep_page`, `slow_ttfb`, `large_image`,
+`incorrect_media_type`, `http_scheme`, `underscore_url`, `space_url`, and
+`multiple_slashes`, including flag-generated evidence and the six standard
+legacy detail fields. Other inherited populations and global ordering remain
+unchecked; retained source fields make more reconstruction possible. The bounded input inspection precedes the
 check; selected finding fields and the rule projection are allocated, and neither
 peak resources nor cancellation during serde passes is qualified. It preserves the
 original receipt bytes and does not create admission authority.

@@ -18,11 +18,7 @@ struct Finding {
     url: String,
     evidence: String,
     evidence_items: Vec<String>,
-    details: Details,
-}
-#[derive(Deserialize)]
-struct Details {
-    classification: String,
+    details: serde_json::Value,
 }
 #[derive(Deserialize)]
 struct Rule<'a> {
@@ -30,8 +26,8 @@ struct Rule<'a> {
     rule: &'a str,
 }
 
-/// Checks only the eight producer-replaced finding populations and removed rules.
-/// The other legacy findings and downstream summary are outside this check.
+/// Checks the eight producer-replaced populations, eight legacy populations and removed rules.
+/// Other legacy findings and downstream summary are outside this check.
 ///
 /// # Errors
 /// Returns an inspection error or a mismatch in a checked field.
@@ -54,6 +50,16 @@ pub fn check_compatibility_findings(input: &[u8], deadline: Instant) -> Result<(
         "noindex",
         "http_redirect",
     ];
+    let legacy = [
+        "deep_page",
+        "slow_ttfb",
+        "large_image",
+        "incorrect_media_type",
+        "http_scheme",
+        "underscore_url",
+        "space_url",
+        "multiple_slashes",
+    ];
     let removed = [
         "missing_hreflang_xdefault",
         "external_link_broken",
@@ -73,9 +79,12 @@ pub fn check_compatibility_findings(input: &[u8], deadline: Instant) -> Result<(
         if removed.contains(&rule.rule) {
             return Err(E::SemanticMismatch);
         }
-        if checked.contains(&rule.rule) {
+        if legacy.contains(&rule.rule) {
             let f: Finding = serde_json::from_str(raw.get()).map_err(|_| E::Shape)?;
-            actual.push(json!({"key": f.key, "rule": f.rule, "severity": f.severity, "url": f.url, "evidence": f.evidence, "evidence_items": f.evidence_items, "details": {"classification": f.details.classification}}).to_string());
+            actual.push(json!({"key": f.key, "rule": f.rule, "severity": f.severity, "url": f.url, "evidence": f.evidence, "evidence_items": f.evidence_items, "details": {"status":f.details["status"], "bytes":f.details["bytes"], "ttfb_ms":f.details["ttfb_ms"], "words":f.details["words"], "dom_nodes":f.details["dom_nodes"], "observation_count":f.details["observation_count"]}}).to_string());
+        } else if checked.contains(&rule.rule) {
+            let f: Finding = serde_json::from_str(raw.get()).map_err(|_| E::Shape)?;
+            actual.push(json!({"key": f.key, "rule": f.rule, "severity": f.severity, "url": f.url, "evidence": f.evidence, "evidence_items": f.evidence_items, "details": {"classification": f.details["classification"]}}).to_string());
         }
     }
     let mut expected = Vec::new();
@@ -113,6 +122,63 @@ pub fn check_compatibility_findings(input: &[u8], deadline: Instant) -> Result<(
                 content.as_str(),
                 "text/html" | "application/xhtml+xml" | "application/vnd.wap.xhtml+xml"
             );
+        let flags = p["flags"].as_array().ok_or(E::SemanticMismatch)?;
+        for rule in legacy {
+            let mut items = Vec::new();
+            let mut mark = |value: String| {
+                if !items.contains(&value) && items.len() < 2000 {
+                    items.push(value);
+                }
+            };
+            let number = |field: &str| p[field].as_u64().ok_or(E::SemanticMismatch);
+            match rule {
+                "deep_page" if number("depth")? > 4 => mark(number("depth")?.to_string()),
+                "slow_ttfb" if number("ttfb_ms")? > 800 => {
+                    mark(format!("{}ms", number("ttfb_ms")?));
+                }
+                "large_image"
+                    if status.is_some()
+                        && s("content_type")?.starts_with("image/")
+                        && number("bytes")? > 102_400 =>
+                {
+                    mark(format!("{} bytes", number("bytes")?));
+                }
+                "incorrect_media_type"
+                    if status == Some(200)
+                        && [
+                            (".css", "text/css"),
+                            (".js", "javascript"),
+                            (".jpg", "image/jpeg"),
+                            (".jpeg", "image/jpeg"),
+                            (".png", "image/png"),
+                            (".webp", "image/webp"),
+                            (".svg", "image/svg+xml"),
+                        ]
+                        .iter()
+                        .any(|(ext, mime)| {
+                            url.path().to_ascii_lowercase().ends_with(ext)
+                                && !p["content_type"].as_str().unwrap_or("").contains(mime)
+                        }) =>
+                {
+                    mark(s("content_type")?.to_owned());
+                }
+                "http_scheme" if url.scheme() == "http" => mark(address.to_owned()),
+                "underscore_url" if url.path().contains('_') => mark(url.path().to_owned()),
+                "space_url" if url.path().contains("%20") => mark(url.path().to_owned()),
+                "multiple_slashes" if url.path().contains("//") => mark(url.path().to_owned()),
+                _ => {}
+            }
+            if html && !b("is_resource")? && flags.iter().any(|v| v.as_str() == Some(rule)) {
+                mark(rule.to_owned());
+            }
+            if !items.is_empty() {
+                let key = format!(
+                    "{:x}",
+                    Sha256::digest(format!("{rule}\n{address}").as_bytes())
+                );
+                expected.push(json!({"key":key,"rule":rule,"severity": if rule == "incorrect_media_type" {"alert"} else {"warning"},"url":address,"evidence":items[0],"evidence_items":items,"details":{"status":p["status"],"bytes":p["bytes"],"ttfb_ms":p["ttfb_ms"],"words":p["words"],"dom_nodes":p["dom_nodes"],"observation_count":items.len()}}).to_string());
+            }
+        }
         let mut add = |rule: &str, evidence: String, classification: &str| {
             let key = format!(
                 "{:x}",
