@@ -14,7 +14,7 @@
 use crate::{InspectionError as E, full_population, inspect, projection};
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
-use std::time::Instant;
+use std::{collections::BTreeSet, time::Instant};
 
 /// Result of verifying one absence claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +35,22 @@ pub struct FindingCoverage {
     /// Global population coverage. `CompleteVerified` means the full pinned
     /// population was reproduced, not that the report has no findings.
     pub audit: Coverage,
+}
+/// Batch verification result for every pinned catalogue rule.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BatchCoverage {
+    /// Verified global audit state. `CompleteVerified` means the full pinned
+    /// population was reproduced, not that the report has no findings.
+    pub audit: Coverage,
+    /// One entry per catalogue rule, in the catalogue's sorted order.
+    pub rules: Vec<RuleCoverage>,
+}
+/// One rule's retained finding count and verified coverage state.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RuleCoverage {
+    pub rule: String,
+    pub reported_findings: usize,
+    pub coverage: Coverage,
 }
 
 #[derive(Deserialize)]
@@ -508,6 +524,184 @@ pub fn finding_coverage(
         result.audit = Coverage::CompleteVerified;
     }
     Ok(result)
+}
+
+fn cached_item_adequate(
+    projected: &Value,
+    deadline: Instant,
+    cache: &mut Option<bool>,
+) -> Result<bool, E> {
+    if let Some(value) = cache {
+        return Ok(*value);
+    }
+    let value = item_sources_adequate(projected, deadline)?;
+    *cache = Some(value);
+    Ok(value)
+}
+
+fn cached_graph_adequate(
+    projected: &Value,
+    deadline: Instant,
+    cache: &mut Option<bool>,
+) -> Result<bool, E> {
+    if let Some(value) = cache {
+        return Ok(*value);
+    }
+    let value = graph_sources_adequate(projected, deadline)?;
+    *cache = Some(value);
+    Ok(value)
+}
+
+fn policy_rules() -> Result<BTreeSet<String>, E> {
+    let registry: Value =
+        serde_json::from_str(include_str!("registry.json")).map_err(|_| E::Shape)?;
+    registry["manifest_rules"]
+        .as_array()
+        .ok_or(E::Shape)?
+        .iter()
+        .map(|rule| rule["rule_id"].as_str().map(str::to_owned).ok_or(E::Shape))
+        .collect()
+}
+
+fn canonical_selected(
+    all: &[full_population::ExpectedFinding],
+    indices: &[usize],
+) -> Result<Vec<String>, E> {
+    let mut out = indices
+        .iter()
+        .map(|index| canonical(&all[*index]))
+        .collect::<Result<Vec<_>, _>>()?;
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// Verifies every pinned catalogue rule in one batch.
+///
+/// The retained findings are parsed once, the source projection is built once,
+/// each source prerequisite is evaluated at most once, and the expected
+/// population is reproduced at most once. This avoids rescanning the complete
+/// report for each of the 88 rules.
+///
+/// A rule is `CompleteVerified` only when its extension check is `complete`,
+/// its policy rows are complete, its source prerequisite holds, and its
+/// retained finding multiset equals the independently reproduced expected
+/// multiset. The audit is `CompleteVerified` only when the extension claims a
+/// complete audit, the global prerequisite holds, and the complete retained
+/// finding multiset equals the expected population. A partial or absent claim
+/// remains `UnknownPartial`; a contradicted claim fails closed.
+///
+/// # Errors
+/// Rejects malformed input/extension shapes (`Shape`), deadline expiry
+/// (`Deadline`), and contradicted complete claims (`SemanticMismatch`).
+#[allow(clippy::too_many_lines)]
+pub fn finding_coverage_batch(input: &[u8], deadline: Instant) -> Result<BatchCoverage, E> {
+    inspect(input, deadline)?;
+    let report: Report<'_> = serde_json::from_slice(input).map_err(|_| E::Shape)?;
+    let catalogue = full_population::catalogue();
+    let mut reported = vec![0usize; catalogue.len()];
+    for finding in &report.findings {
+        if Instant::now() >= deadline {
+            return Err(E::Deadline);
+        }
+        let rule: Rule<'_> = serde_json::from_str(finding.get()).map_err(|_| E::Shape)?;
+        if let Ok(index) = catalogue.binary_search_by(|candidate| candidate.as_str().cmp(rule.rule))
+        {
+            reported[index] += 1;
+        }
+    }
+    let mut rules = catalogue
+        .iter()
+        .zip(reported)
+        .map(|(rule, reported_findings)| RuleCoverage {
+            rule: rule.clone(),
+            reported_findings,
+            coverage: Coverage::UnknownPartial,
+        })
+        .collect::<Vec<_>>();
+    let mut audit = Coverage::UnknownPartial;
+    let Some(extension) = &report.finding_coverage else {
+        return Ok(BatchCoverage { audit, rules });
+    };
+    if !validate_extension(extension, &catalogue)? {
+        return Ok(BatchCoverage { audit, rules });
+    }
+    let mut claimed = vec![false; catalogue.len()];
+    for check in &extension.checks {
+        if check.status == "complete"
+            && let Ok(index) = catalogue.binary_search(&check.rule_id)
+        {
+            claimed[index] = true;
+        }
+    }
+    let projected = projection::project(input)?;
+    let mut row_ok = vec![true; catalogue.len()];
+    for row in coverage_rows(&projected)? {
+        if let Some(rule) = row.get("rule_id").and_then(Value::as_str)
+            && let Ok(index) = catalogue.binary_search_by(|candidate| candidate.as_str().cmp(rule))
+        {
+            row_ok[index] &= row_complete(row);
+        }
+    }
+    let mut item_cache = None;
+    let mut graph_cache = None;
+    let audit_adequate = extension.audit == "complete" && global_adequate(&projected, deadline)?;
+    if audit_adequate {
+        audit = Coverage::CompleteVerified;
+    }
+    let mut rule_adequate = vec![false; catalogue.len()];
+    for (index, rule) in catalogue.iter().enumerate() {
+        if !claimed[index] || !row_ok[index] {
+            continue;
+        }
+        rule_adequate[index] = if GRAPH_RULES.contains(&rule.as_str()) {
+            cached_graph_adequate(&projected, deadline, &mut graph_cache)?
+        } else {
+            cached_item_adequate(&projected, deadline, &mut item_cache)?
+        };
+    }
+    if !audit_adequate && !rule_adequate.iter().any(|adequate| *adequate) {
+        return Ok(BatchCoverage { audit, rules });
+    }
+    let policy_rules = policy_rules()?;
+    let need_reconstruction = audit_adequate
+        || rule_adequate
+            .iter()
+            .enumerate()
+            .any(|(index, adequate)| *adequate && policy_rules.contains(&catalogue[index]));
+    if need_reconstruction {
+        crate::check_consistency(input, deadline)?;
+        crate::check_reconstructed_rules(input, deadline)?;
+    }
+    let expected = full_population::expected_population(input, deadline)?;
+    let mut all_retained = Vec::with_capacity(report.findings.len());
+    let mut retained_indices = vec![Vec::new(); catalogue.len()];
+    for finding in &report.findings {
+        if Instant::now() >= deadline {
+            return Err(E::Deadline);
+        }
+        let parsed = parse_finding(finding.get())?;
+        if let Ok(index) =
+            catalogue.binary_search_by(|candidate| candidate.as_str().cmp(&parsed.rule))
+        {
+            retained_indices[index].push(all_retained.len());
+        }
+        all_retained.push(parsed);
+    }
+    if audit_adequate && canonical_all(&all_retained)? != canonical_all(&expected)? {
+        return Err(E::SemanticMismatch);
+    }
+    for (index, adequate) in rule_adequate.iter().enumerate() {
+        if !*adequate {
+            continue;
+        }
+        if canonical_selected(&all_retained, &retained_indices[index])?
+            != canonical_all(&expected_for(&expected, &catalogue[index]))?
+        {
+            return Err(E::SemanticMismatch);
+        }
+        rules[index].coverage = Coverage::CompleteVerified;
+    }
+    Ok(BatchCoverage { audit, rules })
 }
 
 #[cfg(test)]

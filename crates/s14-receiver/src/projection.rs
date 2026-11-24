@@ -49,7 +49,13 @@ enum Kind {
 use Kind::{Array, Object, Value as V};
 const LINK: &[(&str, Kind)] = &[("url", V)];
 const ALT: &[(&str, Kind)] = &[("language", V), ("url", V)];
-const RELATIONSHIP: &[(&str, Kind)] = &[("url", V), ("resource", V)];
+const RELATIONSHIP: &[(&str, Kind)] = &[
+    ("url", V),
+    ("kind", V),
+    ("resource", V),
+    ("state", V),
+    ("descriptor", V),
+];
 const PAGE: &[(&str, Kind)] = &[
     ("url", V),
     ("is_resource", V),
@@ -85,7 +91,13 @@ const CONFIG: &[(&str, Kind)] = &[
     ("require_indexable", V),
     ("forbid_redirects", V),
 ];
-const CANDIDATE: &[(&str, Kind)] = &[("policy_digest", V), ("coverage", V), ("records", V)];
+const CANDIDATE: &[(&str, Kind)] = &[
+    ("policy_digest", V),
+    ("manifest_digest", V),
+    ("scope_digest", V),
+    ("coverage", V),
+    ("records", V),
+];
 const GUIDANCE: &[(&str, Kind)] = &[
     ("catalog", V),
     ("manifest", V),
@@ -93,6 +105,11 @@ const GUIDANCE: &[(&str, Kind)] = &[
     ("candidate", Object(CANDIDATE)),
 ];
 const ROOT: &[(&str, Kind)] = &[
+    ("schema_version", V),
+    ("engine_version", V),
+    ("ruleset_version", V),
+    ("started_at", V),
+    ("finished_at", V),
     ("pages", Array(PAGE)),
     ("request", Object(REQUEST)),
     ("coverage_complete", V),

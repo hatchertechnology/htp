@@ -17,6 +17,8 @@ pub enum InspectionError {
     Bounds,
     Url,
     Policy,
+    UnsupportedSchema,
+    SummaryTooLarge,
     SemanticValidationNotImplemented,
     SemanticMismatch,
 }

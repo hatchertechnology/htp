@@ -132,11 +132,11 @@ original receipt bytes and does not create admission authority.
 
 The retained schema-4 producer reports have no summary field. The historical
 `seosmith_legacy_summary` SQL defines counts and other summary fields for schema 1,
-and the version-4 summary wrapper accepts only schemas 1 and 2. There is no
-published schema-4 summary projection in these sources, so this function neither
-checks a summary nor claims those legacy calculations apply to schema 4. Full
-source validation, legacy finding reconstruction, summary semantics, authorization,
-provenance, service resources and independent exact-head review remain open.
+and the version-4 summary wrapper accepts only schemas 1 and 2. Schema 4 now has a
+separate receiver-owned derivation, described below; it does not reuse or change
+the schema-1/2 version-4 adapters. Full source validation, legacy finding
+reconstruction, authorization, provenance, service resources and independent
+exact-head review remain open.
 
 ## Schema-4 finding coverage
 
@@ -188,3 +188,78 @@ crawl and establishes nothing about unobserved pages, true server responses,
 extraction accuracy, authenticity, authorization or provenance. The vendored
 producer fixtures under `tests/fixtures/s14-finding-coverage-v1/` are additive and
 byte-pinned; no historical fixture or service route changed.
+
+## Receiver-owned schema-4 saved summary (version 5)
+
+`derive_saved_summary` is a local-only derivation from receiver-validated retained
+schema-4 input. It does not open the worker route, contact a service, or replace
+the schema-1/2 version-4 summary adapters. It first runs the existing inspection,
+source-binding, consistency, reconstructed-rule, compatibility-finding and batch
+coverage checks. It then derives a compact canonical JSON summary from the same
+retained report.
+
+`finding_coverage_batch` verifies all 88 pinned catalogue rules in one pass: it
+parses retained findings once, projects the source once, caches the item/global
+source prerequisites, and reproduces the expected population at most once. It
+does not rescan the report once per rule. A rule is `complete_verified` only when
+its extension check is complete, its policy rows are complete, its source
+prerequisite holds, and its retained finding multiset equals the independently
+reproduced expected multiset. A partial or absent claim remains
+`unknown_partial`; a contradicted complete claim fails closed. A retained finding
+stays visible regardless of coverage. The summary never presents an unverified
+flag as clean.
+
+### Version and fields
+
+The emitted summary is `summary_version: 5` for schema 4 only. Schema 1/2 keep
+the existing version-4 adapters and cache. The canonical object contains:
+
+- `summary_version`, `schema_version`, `wire_contract_version` (`s14-wire-1`),
+  `evidence_contract_version` (`null` for schema 4), `evidence_state`
+  (`policy_versioned`), `engine_version`, `ruleset_version`, `started_at`,
+  `finished_at`, `outcome`, `stop_reason`.
+- `crawl_coverage_complete`, `evaluation_coverage_complete`, `coverage_complete`
+  and `audit_coverage`. `crawl_coverage_complete` is recomputed from retained
+  pages, not trusted from the report flag. `evaluation_coverage_complete` is true
+  only when the batch audit is `complete_verified`. `coverage_complete` is true
+  only when both are true. `audit_coverage` is `complete_verified` or
+  `unknown_partial`.
+- `policy_digest`, `manifest_digest`, `scope_digest` and a derived
+  `comparison_key` binding the wire contract, policy digest and manifest digest.
+- `pages` and `resources` observation counts (`checked`, `html`, `images`,
+  `http_errors`, `fetch_errors`, `blocked`), `findings`, `severities`, `rules`,
+  `record_counts` (`observation`, `advisory_triggered`,
+  `advisory_not_triggered`, `violation`, `no_violation`, `not_applicable`,
+  `unknown`), `omitted_records`, `omitted_observations`.
+- `rule_coverage`, one entry per pinned catalogue rule with
+  `coverage` (`complete_verified` or `unknown_partial`) and
+  `reported_findings`.
+
+### Limits and unsupported case
+
+The canonical summary is UTF-8 JSON and is capped at 16 KiB (`16_384` bytes).
+The derivation rejects a larger canonical summary with `SummaryTooLarge`; it never
+truncates or silently drops a rule. The input report still uses the existing
+bounded inspection limits. A non-schema-4 input is rejected with
+`UnsupportedSchema`; schema 1/2 are not derived by this function. The summary is
+bounded metadata, not a replacement for the retained raw report. It does not
+certify source truth, crawl coverage beyond the retained pages, authenticity,
+authorization, provenance or production admission.
+
+### Export and reproducible fixtures
+
+`SavedSummary` exposes the summary `Value`, the exact canonical `Vec<u8>` bytes and
+a `sha256:<hex>` digest over those bytes. The example prints the canonical bytes
+and digest:
+
+```sh
+cargo run --offline --locked -p htp-s14-receiver --example saved_summary -j1 -- \
+  crates/s14-receiver/tests/fixtures/s14-finding-coverage-v1/complete-clean-h1.json
+```
+
+The byte-pinned fixtures and their source/summary digests are under
+`tests/fixtures/s14-saved-summary-v1/`. `manifest.json` records the source path,
+source bytes/SHA-256, summary path, summary bytes/SHA-256 and case name. The
+`tests/saved_summary.rs` regression regenerates each summary, byte-compares it,
+checks the digest and enforces the 16 KiB ceiling. See that fixture README for the
+generation command and scope.
