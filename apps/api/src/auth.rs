@@ -16,7 +16,7 @@ use tokio::{sync::Mutex, time::Instant};
 use uuid::Uuid;
 
 /// The Supabase project used by this application.
-pub const SUPABASE_URL: &str = "https://raxuvdbdfmmtpqjcafcq.supabase.co";
+pub const SUPABASE_URL: &str = "https://supabase.hatchtech.dev";
 const CACHE_TTL: Duration = Duration::from_secs(300);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 

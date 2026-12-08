@@ -75,8 +75,11 @@ This change performs no activation, migration, registration, deploy or live test
 For the current API hostname, register these exact redirect URIs on the existing
 provider clients, retaining the existing web redirect registrations during rollout:
 
-- Google: `https://htp-api-kerry-hatcher.fly.dev/auth/google/callback`
-- Bing: `https://htp-api-kerry-hatcher.fly.dev/auth/bing/callback`
+- Google: `https://htp-api.hatchtech.dev/auth/google/callback`
+- Bing: `https://htp-api.hatchtech.dev/auth/bing/callback`
+
+While the previous Fly host (`htp-api-kerry-hatcher.fly.dev`) is kept as a rollback,
+keep its callback registrations too.
 
 If a different API origin is selected, register its exact callback equivalents
 and configure that same origin. No Cloudflare/frontend callback URI is used by

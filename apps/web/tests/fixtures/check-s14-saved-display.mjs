@@ -127,7 +127,7 @@ const ruleTotals = coverage => {
 }
 const completeTotals = ruleTotals(completeSummary.rule_coverage), partialTotals = ruleTotals(partialSummary.rule_coverage), omittedTotals = ruleTotals(omittedSummary.rule_coverage), violationTotals = ruleTotals(violationSummary.rule_coverage)
 
-const authInit = ({ token, exp, user }) => localStorage.setItem('sb-raxuvdbdfmmtpqjcafcq-auth-token', JSON.stringify({ access_token: token, refresh_token: 'fake', token_type: 'bearer', expires_in: 3600, expires_at: exp, user: { id: user, aud: 'authenticated', role: 'authenticated' } }))
+const authInit = ({ token, exp, user }) => localStorage.setItem('sb-supabase-auth-token', JSON.stringify({ access_token: token, refresh_token: 'fake', token_type: 'bearer', expires_in: 3600, expires_at: exp, user: { id: user, aud: 'authenticated', role: 'authenticated' } }))
 // One route handler for every page: intercepts auth and saved-detail GETs,
 // aborts mutation requests and blocks non-loopback traffic. The log is per page
 // so the no-Web-Crypto page cannot pollute the transport assertions.
@@ -135,8 +135,8 @@ function installRoutes(target, log) {
   return target.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname
     const json = data => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) })
-    if (url.hostname === 'raxuvdbdfmmtpqjcafcq.supabase.co' && path.includes('/auth/v1/')) return json({ id: user, aud: 'authenticated' })
-    if (url.hostname === 'raxuvdbdfmmtpqjcafcq.supabase.co' && request.method() === 'POST') {
+    if (url.hostname === 'supabase.hatchtech.dev' && path.includes('/auth/v1/')) return json({ id: user, aud: 'authenticated' })
+    if (url.hostname === 'supabase.hatchtech.dev' && request.method() === 'POST') {
       if (path === '/rest/v1/rpc/audit_event_history') return json({ semantics_version: 1, events: [], has_more: false })
       if (path === '/rest/v1/rpc/audit_operational_history') return json({ version: 1, episodes: [], has_more: false })
     }

@@ -17,6 +17,10 @@ use subtle::ConstantTimeEq;
 enum IdentityMode {
     Disabled,
     Fly,
+    /// The API is reachable only through Cloudflare (a tunnel with a
+    /// connector-only allowlist), so `CF-Connecting-IP` is set by Cloudflare's
+    /// edge, which overwrites any client-supplied value.
+    Cloudflare,
     Edge(Vec<[u8; 32]>),
 }
 
@@ -39,11 +43,13 @@ fn edge_key(value: &str) -> Option<[u8; 32]> {
 fn identity_mode(
     mode: Option<&str>,
     fly: bool,
+    cloudflare: bool,
     current: Option<&str>,
     previous: Option<&str>,
 ) -> IdentityMode {
     match mode {
         None | Some("fly") if fly => IdentityMode::Fly,
+        Some("cloudflare") if cloudflare => IdentityMode::Cloudflare,
         Some("edge") => {
             let Some(key) = current.and_then(edge_key) else {
                 return IdentityMode::Disabled;
@@ -88,6 +94,7 @@ impl Config {
                     .as_ref()
                     .map(|v| v.to_str().unwrap_or("invalid")),
                 std::env::var("FORMS_TRUST_FLY_PROXY").as_deref() == Ok("verified"),
+                std::env::var("FORMS_TRUST_CLOUDFLARE_TUNNEL").as_deref() == Ok("verified"),
                 std::env::var("FORMS_EDGE_KEY_CURRENT").ok().as_deref(),
                 std::env::var_os("FORMS_EDGE_KEY_PREVIOUS")
                     .as_ref()
@@ -146,9 +153,15 @@ impl Config {
     }
 }
 pub fn router() -> Router {
+    let config = Config::from_env();
+    if matches!(config.identity, IdentityMode::Cloudflare) {
+        println!(
+            "Forms ingress trusts CF-Connecting-IP: the API must be reachable only through Cloudflare"
+        );
+    }
     Router::new()
         .route("/public/forms/{form_id}", any(submit))
-        .with_state(Config::from_env())
+        .with_state(config)
         .layer(axum::middleware::from_fn_with_state(
             std::env::var("HTP_ROLLOUT_FORMS").as_deref() == Ok("true"),
             forms_gate,
@@ -207,6 +220,7 @@ fn client_ip(mode: &IdentityMode, h: &HeaderMap) -> Option<IpAddr> {
     let name = match mode {
         IdentityMode::Disabled => return None,
         IdentityMode::Fly => "fly-client-ip",
+        IdentityMode::Cloudflare => "cf-connecting-ip",
         IdentityMode::Edge(keys) => {
             let mut auth = h.get_all("x-htp-edge-auth").iter();
             let candidate = edge_key(auth.next()?.to_str().ok()?)?;
@@ -563,10 +577,45 @@ mod tests {
         }
     }
     #[test]
+    fn cloudflare_identity_reads_only_cf_connecting_ip_and_needs_tunnel_assertion() {
+        let mode = identity_mode(Some("cloudflare"), false, true, None, None);
+        assert!(matches!(mode, IdentityMode::Cloudflare));
+        let mut h = HeaderMap::new();
+        for (name, value) in [
+            ("fly-client-ip", "192.0.2.1"),
+            ("x-htp-client-ip", "192.0.2.2"),
+            ("x-forwarded-for", "192.0.2.3"),
+            ("x-real-ip", "192.0.2.4"),
+        ] {
+            h.insert(name, HeaderValue::from_static(value));
+        }
+        assert!(client_ip(&mode, &h).is_none());
+        h.insert("cf-connecting-ip", HeaderValue::from_static("2001:db8::7"));
+        assert_eq!(client_ip(&mode, &h), Some("2001:db8::7".parse().unwrap()));
+        h.append("cf-connecting-ip", HeaderValue::from_static("192.0.2.9"));
+        assert!(client_ip(&mode, &h).is_none());
+        h.insert("cf-connecting-ip", HeaderValue::from_static("not-an-ip"));
+        assert!(client_ip(&mode, &h).is_none());
+        // Other modes never read cf-connecting-ip.
+        let mut cf_only = HeaderMap::new();
+        cf_only.insert("cf-connecting-ip", HeaderValue::from_static("192.0.2.8"));
+        assert!(client_ip(&IdentityMode::Fly, &cf_only).is_none());
+        // The operator must assert the origin is reachable only through the tunnel.
+        assert!(matches!(
+            identity_mode(Some("cloudflare"), true, false, None, None),
+            IdentityMode::Disabled
+        ));
+        // The Fly assertion alone never selects Cloudflare, and vice versa.
+        assert!(matches!(
+            identity_mode(None, false, true, None, None),
+            IdentityMode::Disabled
+        ));
+    }
+    #[test]
     fn edge_identity_is_independent_and_fails_closed() {
         let current = "ab".repeat(32);
         let previous = "cd".repeat(32);
-        let mode = identity_mode(Some("edge"), true, Some(&current), Some(&previous));
+        let mode = identity_mode(Some("edge"), true, false, Some(&current), Some(&previous));
         let mut headers = HeaderMap::new();
         headers.insert("fly-client-ip", HeaderValue::from_static("192.0.2.4"));
         assert!(client_ip(&mode, &headers).is_none());
@@ -591,23 +640,23 @@ mod tests {
         headers.append("x-htp-client-ip", HeaderValue::from_static("192.0.2.6"));
         assert!(client_ip(&mode, &headers).is_none());
         assert!(matches!(
-            identity_mode(Some("edge"), true, None, None),
+            identity_mode(Some("edge"), true, false, None, None),
             IdentityMode::Disabled
         ));
         assert!(matches!(
-            identity_mode(Some("edge"), true, Some(&current), Some("bad")),
+            identity_mode(Some("edge"), true, false, Some(&current), Some("bad")),
             IdentityMode::Disabled
         ));
         assert!(matches!(
-            identity_mode(Some("unknown"), true, None, None),
+            identity_mode(Some("unknown"), true, false, None, None),
             IdentityMode::Disabled
         ));
         assert!(matches!(
-            identity_mode(None, false, None, None),
+            identity_mode(None, false, false, None, None),
             IdentityMode::Disabled
         ));
         assert!(matches!(
-            identity_mode(None, true, None, None),
+            identity_mode(None, true, false, None, None),
             IdentityMode::Fly
         ));
     }
@@ -771,7 +820,7 @@ mod tests {
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut config = configured(format!("http://{}", listener.local_addr().unwrap()));
-        config.identity = identity_mode(Some("edge"), true, Some(&key), None);
+        config.identity = identity_mode(Some("edge"), true, false, Some(&key), None);
         let server = tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
         let app = Router::new()
             .route("/public/forms/{form_id}", any(submit))

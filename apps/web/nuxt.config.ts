@@ -1,4 +1,4 @@
-const apiBaseUrl = 'https://htp-api-kerry-hatcher.fly.dev'
+const apiBaseUrl = 'https://htp-api.hatchtech.dev'
 // Opt-in static dashboard build (Cloudflare Workers Static Assets). Default
 // builds keep SSR and the Nitro server for the Fly deployment.
 const staticDashboardBuild = process.env.HTP_WEB_BUILD_TARGET === 'static'
@@ -44,9 +44,9 @@ export default defineNuxtConfig({
       rolloutRemediation: false,
       rolloutEvidenceFamilies: false,
       apiBaseUrl,
-      supabaseUrl: 'https://raxuvdbdfmmtpqjcafcq.supabase.co',
+      supabaseUrl: 'https://supabase.hatchtech.dev',
       // Publishable client key; never a service-role key or signing secret.
-      supabasePublishableKey: 'sb_publishable_Loul540Y3Oj_qIojV0kr0w_Jq5vhn5H',
+      supabasePublishableKey: 'sb_publishable_WsFnp1UGzUbl2ZrBM0nWQP_MdjtvQKv',
     },
   },
   app: {

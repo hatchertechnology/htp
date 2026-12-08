@@ -3,7 +3,7 @@
 Connect a Streamable HTTP MCP client to:
 
 ```text
-https://htp-api-kerry-hatcher.fly.dev/mcp/secured
+https://htp-api.hatchtech.dev/mcp/secured
 ```
 
 ## Browser sign-in (recommended)
@@ -30,9 +30,9 @@ read-only database permissions. All calls remain limited by ownership and RLS.
 
 Discovery endpoints:
 
-- Protected resource: `https://htp-api-kerry-hatcher.fly.dev/.well-known/oauth-protected-resource/mcp/secured`
-- Authorization server: `https://raxuvdbdfmmtpqjcafcq.supabase.co/.well-known/oauth-authorization-server/auth/v1`
-- OIDC: `https://raxuvdbdfmmtpqjcafcq.supabase.co/auth/v1/.well-known/openid-configuration`
+- Protected resource: `https://htp-api.hatchtech.dev/.well-known/oauth-protected-resource/mcp/secured`
+- Authorization server: `https://supabase.hatchtech.dev/.well-known/oauth-authorization-server/auth/v1`
+- OIDC: `https://supabase.hatchtech.dev/auth/v1/.well-known/openid-configuration`
 
 HTP validates tokens against this project's signing keys, issuer, the Supabase
 `authenticated` audience, expiry, and non-anonymous user identity. Supabase OAuth

@@ -45,10 +45,10 @@ const details = reports.map((report, i) => ({
 const browser = await chromium.launch({headless:true})
 const page = await browser.newPage({viewport:{width:390,height:844}}), errors=[], calls=[]
 page.on('pageerror', e=>errors.push(e.message))
-await page.addInitScript(({token,exp,user})=>localStorage.setItem('sb-raxuvdbdfmmtpqjcafcq-auth-token',JSON.stringify({access_token:token,refresh_token:'fake',token_type:'bearer',expires_in:3600,expires_at:exp,user:{id:user,aud:'authenticated',role:'authenticated'}})),{token,exp,user})
+await page.addInitScript(({token,exp,user})=>localStorage.setItem('sb-supabase-auth-token',JSON.stringify({access_token:token,refresh_token:'fake',token_type:'bearer',expires_in:3600,expires_at:exp,user:{id:user,aud:'authenticated',role:'authenticated'}})),{token,exp,user})
 await page.route('**/*', async route => {
  const req=route.request(), u=new URL(req.url()), path=u.pathname, json=data=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)})
- if (u.hostname==='raxuvdbdfmmtpqjcafcq.supabase.co' && path.includes('/auth/v1/')) return json({id:user,aud:'authenticated'})
+ if (u.hostname==='supabase.hatchtech.dev' && path.includes('/auth/v1/')) return json({id:user,aud:'authenticated'})
  if (u.hostname!=='127.0.0.1') { calls.push(`BLOCKED ${req.method()} ${u.hostname}${path}`); return route.abort() }
  if (path.startsWith('/api/')) {
    calls.push(`${req.method()} ${path}`)

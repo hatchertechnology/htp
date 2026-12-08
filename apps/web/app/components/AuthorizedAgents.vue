@@ -38,7 +38,7 @@ async function revoke(clientId: string) {
 <template>
   <section class="connection-settings surface authorized-agents" aria-labelledby="agents-heading">
     <div class="settings-title"><UIcon name="i-lucide-bot" /><h2 id="agents-heading">Authorized apps</h2></div>
-    <p>Connect an agent using <code>https://htp-api-kerry-hatcher.fly.dev/mcp/secured</code> in its MCP settings, then approve access in your browser.</p>
+    <p>Connect an agent using <code>https://htp-api.hatchtech.dev/mcp/secured</code> in its MCP settings, then approve access in your browser.</p>
     <p v-if="!user">Sign in to review the apps connected to your account.</p>
     <p v-else-if="loading" role="status">Loading authorized apps…</p>
     <p v-else-if="!grants.length && !error">No apps have been authorized.</p>
