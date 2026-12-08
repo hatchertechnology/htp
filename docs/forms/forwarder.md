@@ -8,6 +8,11 @@ Source: [`apps/forms-forwarder`](../../apps/forms-forwarder/). Receiving API
 edge mode: [`apps/api/src/form_ingress.rs`](../../apps/api/src/form_ingress.rs)
 and [authenticated ingress](authenticated-ingress.md).
 
+> **Superseded for the self-hosted deployment.** This analysis assumes the API is
+> reachable directly (as on Fly). Behind a Cloudflare Tunnel whose route only
+> admits the tunnel's connectors, the API reads `CF-Connecting-IP` itself and no
+> forwarder is needed: see [Cloudflare tunnel ingress](cloudflare-ingress.md).
+
 ## Question: can connection-derived client identity be trusted here?
 
 **No, not by the receiving HTP API in this topology.** The official Cloudflare
