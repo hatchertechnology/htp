@@ -41,7 +41,7 @@ pub fn app() -> Router {
 pub fn app_with_auth(auth: auth::SupabaseAuth) -> Router {
     let url = std::env::var("SUPABASE_URL").unwrap_or_else(|_| auth::SUPABASE_URL.to_owned());
     let key = std::env::var("SUPABASE_PUBLISHABLE_KEY")
-        .unwrap_or_else(|_| "sb_publishable_Loul540Y3Oj_qIojV0kr0w_Jq5vhn5H".to_owned());
+        .unwrap_or_else(|_| "sb_publishable_WsFnp1UGzUbl2ZrBM0nWQP_MdjtvQKv".to_owned());
     app_with_services(auth, websites::WebsiteStore::new(&url, &key))
 }
 

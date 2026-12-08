@@ -6,7 +6,7 @@ demo and does not expose website data.
 
 OAuth discovery is served at
 `https://htp-api-kerry-hatcher.fly.dev/.well-known/oauth-protected-resource/mcp/secured`.
-The authorization server is `https://raxuvdbdfmmtpqjcafcq.supabase.co/auth/v1`.
+The authorization server is `https://supabase.hatchtech.dev/auth/v1`.
 HTP supports dynamic public-client registration and authorization codes with S256
 PKCE. The host owns token storage and refresh. Request `openid offline_access`.
 The approval UI is `https://htp.hatchtech.dev/oauth/consent`; open it through the

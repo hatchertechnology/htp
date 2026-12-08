@@ -61,7 +61,7 @@ function intercept(page, owner, email, apiLog) {
     const url = new URL(route.request().url())
     if (url.hostname === target.hostname) return route.continue()
     const path = url.pathname, json = data => route.fulfill(apiJson(data))
-    if (url.hostname === 'raxuvdbdfmmtpqjcafcq.supabase.co') {
+    if (url.hostname === 'supabase.hatchtech.dev') {
       if (path === '/auth/v1/token') {
         const grant = url.searchParams.get('grant_type')
         if (grant === 'password') {
@@ -114,7 +114,7 @@ async function newPage(browser, { width, height, owner, email, storageSeed, cloc
     if (useOwner) {
       const session = signedInScript(useOwner, useEmail)
       await newTab.addInitScript(({ token, exp, user }) => {
-        localStorage.setItem('sb-raxuvdbdfmmtpqjcafcq-auth-token', JSON.stringify({ access_token: token, refresh_token: 'fake', token_type: 'bearer', expires_in: 3600, expires_at: exp, user }))
+        localStorage.setItem('sb-supabase-auth-token', JSON.stringify({ access_token: token, refresh_token: 'fake', token_type: 'bearer', expires_in: 3600, expires_at: exp, user }))
       }, { token: session.token, exp: session.exp, user: supabaseUser(useOwner, useEmail) })
     }
     if (storageSeed) {
@@ -152,7 +152,7 @@ async function stepSignIn(browser, width, height) {
   // Open-redirect probes through the sign-in FORM itself: signed out, a bad
   // redirect submits to '/' via safeReturnPath, never to the crafted target.
   for (const probe of ['//evil.test', 'https://evil.test', '/\\evil.test', 'javascript:alert(1)']) {
-    await s.page.evaluate(() => localStorage.removeItem('sb-raxuvdbdfmmtpqjcafcq-auth-token'))
+    await s.page.evaluate(() => localStorage.removeItem('sb-supabase-auth-token'))
     await s.page.goto(`${origin}/sign-in?redirect=${encodeURIComponent(probe)}`, { waitUntil: 'load' })
     await s.page.getByLabel('Email').fill(EMAIL1)
     await s.page.getByRole('textbox', { name: 'Password' }).fill('sup3rsecret')

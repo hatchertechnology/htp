@@ -145,9 +145,11 @@ allowlists to include its host and origin.
 
 ## Supabase authentication
 
-This app uses the [htp Supabase project](https://supabase.com/dashboard/project/raxuvdbdfmmtpqjcafcq)
-at `https://raxuvdbdfmmtpqjcafcq.supabase.co`. `SUPABASE_URL` can override the
-project URL locally; Fly sets it explicitly in `apps/api/fly.toml`.
+This app uses self-hosted Supabase on Thor at `https://supabase.hatchtech.dev`
+(deployment: the thor repository's `supabase/` folder). `SUPABASE_URL` can override
+the project URL locally; Fly sets it explicitly in `apps/api/fly.toml`. Edge Functions
+deploy with `scripts/deploy-functions-thor.sh`; migrations apply with
+`supabase db push --db-url` over a port-forward to the `db` service.
 
 The additional secured routes require a **signed-in user's access token**:
 

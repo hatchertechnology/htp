@@ -93,9 +93,12 @@ Rust API, and Nuxt frontend have all been deployed. Deployment order:
    **same web OAuth client** and encryption key as Nuxt. Generate a separate random
    `GOOGLE_SYNC_SECRET` (`openssl rand -hex 32`). Set the Edge Function secrets:
 
+   On self-hosted Supabase (Thor), function secrets are the Kubernetes Secrets
+   `htp-functions` and `htp-functions-external` in the thor repository's
+   `supabase/` folder. Deploy the code with:
+
    ```sh
-   supabase secrets set --env-file supabase/functions/.env --project-ref raxuvdbdfmmtpqjcafcq
-   supabase functions deploy google-sync --project-ref raxuvdbdfmmtpqjcafcq
+   scripts/deploy-functions-thor.sh
    ```
 
    `verify_jwt = false` is intentional: the function checks the private

@@ -44,9 +44,9 @@ export default defineNuxtConfig({
       rolloutRemediation: false,
       rolloutEvidenceFamilies: false,
       apiBaseUrl,
-      supabaseUrl: 'https://raxuvdbdfmmtpqjcafcq.supabase.co',
+      supabaseUrl: 'https://supabase.hatchtech.dev',
       // Publishable client key; never a service-role key or signing secret.
-      supabasePublishableKey: 'sb_publishable_Loul540Y3Oj_qIojV0kr0w_Jq5vhn5H',
+      supabasePublishableKey: 'sb_publishable_WsFnp1UGzUbl2ZrBM0nWQP_MdjtvQKv',
     },
   },
   app: {
