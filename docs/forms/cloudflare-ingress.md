@@ -31,8 +31,10 @@ premise is different:
   (an IP allowlist kept equal to the ready connectors), and a network policy
   admits only the ingress controller to the API.
 - **Cloudflare sets the header at its edge** for requests to the proxied
-  hostname and overwrites any value the client sent
-  ([Cloudflare HTTP headers](https://developers.cloudflare.com/fundamentals/reference/http-headers/)).
+  hostname ([Cloudflare HTTP headers](https://developers.cloudflare.com/fundamentals/reference/http-headers/)).
+  A client-supplied `CF-Connecting-IP` never reaches the origin: in the
+  December 8, 2026 check, Cloudflare rejected every such request with
+  `error code: 1000` (HTTP/1.1 and HTTP/2, IPv4 and IPv6).
 - **Other Cloudflare customers' Workers can't choose the value.** For
   cross-zone Worker subrequests, Cloudflare sets `CF-Connecting-IP` to the
   fixed Worker address `2a06:98c0:3600::103`. All such traffic shares one
@@ -50,9 +52,11 @@ premise is different:
 2. The hostname stays proxied (orange cloud). A DNS-only record would bypass
    Cloudflare.
 3. No other CDN or proxy sits in front of Cloudflare for this hostname.
-4. After enabling, send a submission with a forged `CF-Connecting-IP` and
-   confirm the API keys it by the real address. A forged value must not change
-   which rate-limit window is charged.
+4. After enabling, post to an invalid form id (it charges the client window,
+   then returns 404 without creating a submission). Check that a plain request
+   charges the window for your real address, and that a request with a forged
+   `CF-Connecting-IP` is rejected by Cloudflare or charges your real address,
+   never the forged one.
 
 If any of these stops holding, unset `FORMS_INGRESS_MODE`; ingress then fails
 closed.
