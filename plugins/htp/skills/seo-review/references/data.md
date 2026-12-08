@@ -1,11 +1,11 @@
 # HTP data and authentication reference
 
 The remote server uses Streamable HTTP at
-`https://htp-api-kerry-hatcher.fly.dev/mcp/secured`. The public `/mcp` is a greeting
+`https://htp-api.hatchtech.dev/mcp/secured`. The public `/mcp` is a greeting
 demo and does not expose website data.
 
 OAuth discovery is served at
-`https://htp-api-kerry-hatcher.fly.dev/.well-known/oauth-protected-resource/mcp/secured`.
+`https://htp-api.hatchtech.dev/.well-known/oauth-protected-resource/mcp/secured`.
 The authorization server is `https://supabase.hatchtech.dev/auth/v1`.
 HTP supports dynamic public-client registration and authorization codes with S256
 PKCE. The host owns token storage and refresh. Request `openid offline_access`.

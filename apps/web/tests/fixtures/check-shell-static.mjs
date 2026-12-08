@@ -76,7 +76,7 @@ function intercept(page, owner, email, apiLog) {
       }
       return json({})
     }
-    if (url.hostname === 'htp-api-kerry-hatcher.fly.dev') {
+    if (url.hostname === 'htp-api.hatchtech.dev') {
       apiLog.push(url.pathname + url.search)
       if (path === '/websites') return json({ items: [{ id: SITE1, fqdn: 'first.example.com' }, { id: SITE2, fqdn: 'second.example.com' }], has_more: false })
       // Synthetic eligible pilot form, so the Forms page renders its table.

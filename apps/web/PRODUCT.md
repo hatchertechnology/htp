@@ -41,7 +41,7 @@ website and reading real Google Analytics data in one clear dashboard.
   Disconnecting Google stops updates across devices and keeps report history.
 - Authentication, empty reports, thresholds, connection failures and quota errors
   must be explicit. No synthetic metrics appear in the application.
-- The Rust API remains at htp-api-kerry-hatcher.fly.dev. Developer tools remain
+- The Rust API is at htp-api.hatchtech.dev (Thor; Fly is the rollback host). Developer tools remain
   accessible under /developer but are not primary dashboard navigation.
 
 ## Users

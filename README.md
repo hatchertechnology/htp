@@ -71,7 +71,21 @@ cargo clippy --workspace --all-targets -- -D warnings
 Each app can also be run from its own directory with `cargo run`. All members
 share the root `Cargo.lock` and `target/` directory.
 
-## Deploy the API to Fly.io
+## Deploy the API
+
+The API runs on Thor (self-hosted Kubernetes) at `https://htp-api.hatchtech.dev`,
+behind Cloudflare. Releases are container images built from the committed tree and
+deployed by digest:
+
+```sh
+HTP_REGISTRY=<registry host> scripts/push-api-image.sh   # prints sha256:<digest>
+```
+
+The cluster manifests and deploy steps live in the private thor repository's
+`htp-api/` folder. The previous Fly.io app below is kept, unchanged, as the rollback
+host until it is retired.
+
+### Previous host: Fly.io (rollback)
 
 Fly deployment files live with the API in `apps/api/`. Run deployment commands
 from the **workspace root**, so the Docker build can include the shared crate:
@@ -93,8 +107,10 @@ An idle app may take a moment to wake. Website persistence uses Supabase; no Fly
 Verify the deployed endpoint and call it from the CLI:
 
 ```sh
+curl --fail https://htp-api.hatchtech.dev/
+cargo run -p htp-cli -- --url https://htp-api.hatchtech.dev/
+# rollback host:
 curl --fail https://htp-api-kerry-hatcher.fly.dev/
-cargo run -p htp-cli -- --url https://htp-api-kerry-hatcher.fly.dev/
 fly status --config apps/api/fly.toml
 fly checks list --config apps/api/fly.toml
 ```
@@ -116,7 +132,8 @@ The API exposes Streamable HTTP MCP at `/mcp` using the
 Connect an MCP client to:
 
 - Local: `http://127.0.0.1:3000/mcp`
-- Fly: `https://htp-api-kerry-hatcher.fly.dev/mcp`
+- Production: `https://htp-api.hatchtech.dev/mcp`
+- Rollback (Fly): `https://htp-api-kerry-hatcher.fly.dev/mcp`
 
 The public endpoint requires no authentication and exposes one read-only tool,
 `hello_world`, with no arguments. Its structured result is
@@ -130,7 +147,7 @@ restarts do not invalidate sessions. A browser `GET /mcp` is not a tool call.
 For example, call the tool with a Streamable HTTP request:
 
 ```sh
-curl --fail https://htp-api-kerry-hatcher.fly.dev/mcp \
+curl --fail https://htp-api.hatchtech.dev/mcp \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   -H 'MCP-Protocol-Version: 2025-11-25' \
@@ -173,10 +190,10 @@ needed by the API.
 With `SUPABASE_ACCESS_TOKEN` set to the user's token:
 
 ```sh
-curl --fail https://htp-api-kerry-hatcher.fly.dev/secured \
+curl --fail https://htp-api.hatchtech.dev/secured \
   -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN"
 
-curl --fail https://htp-api-kerry-hatcher.fly.dev/mcp/secured \
+curl --fail https://htp-api.hatchtech.dev/mcp/secured \
   -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
@@ -350,7 +367,7 @@ belong to the owner of the website record. Google authorization and HTP sign-in
 are separate: both are required. Then run:
 
 ```sh
-cargo run -p htp-cli -- --url https://htp-api-kerry-hatcher.fly.dev/ \
+cargo run -p htp-cli -- --url https://htp-api.hatchtech.dev/ \
   analytics --token-file .local/google-oauth.json report \
   --website 0466811c-c4ad-40f2-8651-ca5ee27e653c \
   --property 557292489 \
@@ -457,9 +474,9 @@ and devices. Before the first sync it returns HTTP 202 with
 `{"property_id":"557292489"}` or null to unlink. Both operations enforce ownership.
 
 Deploy the frontend as static assets with Cloudflare, following
-`apps/web/STATIC-DEPLOYMENT.md`. Google and Bing server credentials are Fly
-secrets on the API app `htp-api-kerry-hatcher`, which also hosts the OAuth
-callbacks. `htp.hatchtech.dev` is a Cloudflare Worker custom domain.
+`apps/web/STATIC-DEPLOYMENT.md`. Google and Bing server credentials are Kubernetes
+secrets of the API on Thor (and Fly secrets on the rollback app
+`htp-api-kerry-hatcher`); the API host also serves the OAuth callbacks. `htp.hatchtech.dev` is a Cloudflare Worker custom domain.
 
 A confirmed test account was created for dashboard verification. Its credentials
 are stored only in the ignored, permission-restricted local file

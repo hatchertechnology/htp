@@ -1,4 +1,4 @@
-const apiBaseUrl = 'https://htp-api-kerry-hatcher.fly.dev'
+const apiBaseUrl = 'https://htp-api.hatchtech.dev'
 // Opt-in static dashboard build (Cloudflare Workers Static Assets). Default
 // builds keep SSR and the Nitro server for the Fly deployment.
 const staticDashboardBuild = process.env.HTP_WEB_BUILD_TARGET === 'static'

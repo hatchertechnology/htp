@@ -32,7 +32,7 @@ await page.route('**/*',async route=>{
    return json(null)
  }
  // Static builds call the Fly API origin directly (no /api prefix); SSR previews use same-origin proxies.
- if(u.hostname==='htp-api-kerry-hatcher.fly.dev'){
+ if(u.hostname==='htp-api.hatchtech.dev'){
    if(path==='/websites') return json({items:[{id,fqdn:'example.com'}],has_more:false})
    if(path===`/websites/${id}/seo/audits`) return json({items:[{delivery_id:a,scan_at:'run one',summary:{outcome:'completed'}},{delivery_id:b,scan_at:'run two',summary:{outcome:'completed'}}],next_cursor:null})
    if(path.startsWith(`/websites/${id}/seo/audits/`)) return json({report})
