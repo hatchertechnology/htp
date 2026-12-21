@@ -1,0 +1,118 @@
+// Checks the data platform's identity rules against a running local stack
+// (scripts/platform/stack.sh up). Run with: scripts/platform/stack.sh check
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { createPrivateKey, generateKeyPairSync, sign as rsaSign } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const state = process.env.HTP_STACK_STATE, base = `${process.env.HTP_STACK_URL}/rest/v1`
+const psqlCommand = process.env.HTP_STACK_PSQL.split(' ')
+const audience = readFileSync(join(state, 'audience.txt'), 'utf8')
+const key = name => createPrivateKey(readFileSync(join(state, `${name}-key.pem`)))
+const IDP = 'https://idp.fixture.test'
+const OWNER = '11111111-1111-4111-8111-111111111111', OTHER = '22222222-2222-4222-8222-222222222222'
+// Shaped like the identity provider's tokens: numeric subject, array audience, no role.
+const OWNER_SUBJECT = '404961330831884999', OTHER_SUBJECT = '404961330831884555'
+
+const b64 = value => Buffer.from(JSON.stringify(value)).toString('base64url')
+function token(signer, claims, privateKey = key(signer)) {
+  const now = Math.floor(Date.now() / 1000)
+  const body = `${b64({ alg: 'RS256', typ: 'JWT', kid: `local-${signer}` })}.${b64({ aud: ['some-client', audience], iat: now, nbf: now - 5, exp: now + 300, ...claims })}`
+  return `${body}.${rsaSign('RSA-SHA256', Buffer.from(body), privateKey).toString('base64url')}`
+}
+const person = (subject, extra = {}) => token('idp', { iss: IDP, sub: subject, ...extra })
+const service = (extra = {}) => token('htp', { iss: 'htp', htp_role: 'service_role', ...extra })
+function psql(sql) {
+  const result = spawnSync(psqlCommand[0], [...psqlCommand.slice(1), '-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1'], { input: sql, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  return result.stdout.trim()
+}
+async function call(path, bearer, init = {}) {
+  const response = await fetch(`${base}${path}`, { ...init, headers: { ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}), 'Content-Type': 'application/json', ...init.headers } })
+  const text = await response.text()
+  return { status: response.status, body: text ? JSON.parse(text) : null }
+}
+const identity = bearer => call('/rpc/platform_check_identity', bearer, { method: 'POST', body: '{}' })
+async function reload(kind) { psql(`notify pgrst, 'reload ${kind}'`); await sleep(1500) }
+
+before(async () => {
+  psql(`
+    insert into auth.users (id, issuer, subject) values ('${OWNER}', '${IDP}', '${OWNER_SUBJECT}'), ('${OTHER}', '${IDP}', '${OTHER_SUBJECT}') on conflict do nothing;
+    insert into public.websites (owner_id, fqdn) values ('${OWNER}', 'mine.example.com'), ('${OTHER}', 'theirs.example.com') on conflict do nothing;
+    create or replace function public.platform_check_identity() returns jsonb language sql stable as
+      $$ select jsonb_build_object('role', current_user, 'uid', auth.uid(), 'anonymous', auth.jwt()->>'is_anonymous') $$;`)
+  await reload('schema')
+})
+after(() => { psql(`drop function if exists public.platform_check_identity(); delete from public.websites where fqdn in ('mine.example.com','theirs.example.com'); delete from auth.users where issuer = '${IDP}';`) })
+
+test('the gateway serves PostgREST under /rest/v1 and nothing else', async () => {
+  assert.equal((await fetch(`${base}/`)).status, 200)
+  assert.equal((await fetch(`${process.env.HTP_STACK_URL}/websites`)).status, 404)
+})
+
+test('a person with an HTP account is authenticated as their HTP user id', async () => {
+  const who = await identity(person(OWNER_SUBJECT))
+  assert.deepEqual(who.body, { role: 'authenticated', uid: OWNER, anonymous: 'false' })
+  // Reads run in a read-only transaction; the mapping must not need a write.
+  const sites = await call('/websites?select=fqdn', person(OWNER_SUBJECT))
+  assert.deepEqual(sites, { status: 200, body: [{ fqdn: 'mine.example.com' }] })
+})
+
+test('ownership rules apply to the mapped user', async () => {
+  const removed = await call('/websites?fqdn=eq.theirs.example.com', person(OWNER_SUBJECT), { method: 'DELETE', headers: { Prefer: 'return=representation' } })
+  assert.deepEqual(removed.body, [])
+  assert.equal(psql(`select count(*) from public.websites where fqdn = 'theirs.example.com'`), '1')
+})
+
+test('a verified token without an HTP account stays signed out', async () => {
+  for (const bearer of [person('404961330831880000'), token('idp', { iss: 'https://other-idp.example', sub: OWNER_SUBJECT }), undefined]) {
+    assert.deepEqual((await identity(bearer)).body, { role: 'anon', uid: null, anonymous: 'false' })
+    assert.equal((await call('/websites?select=fqdn', bearer)).status, 401)
+  }
+})
+
+test('tokens that fail verification are refused', async () => {
+  const stranger = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey
+  const refused = [
+    person(OWNER_SUBJECT, { aud: ['some-client'] }),
+    person(OWNER_SUBJECT, { exp: Math.floor(Date.now() / 1000) - 60 }),
+    token('idp', { iss: IDP, sub: OWNER_SUBJECT }, stranger),
+    token('htp', { iss: 'htp', htp_role: 'service_role' }, stranger),
+  ]
+  for (const bearer of refused) assert.equal((await identity(bearer)).status, 401)
+})
+
+test('only HTP\'s own issuer can name a database role', async () => {
+  // Signed by a key PostgREST trusts, but not HTP's issuer: must not become service_role.
+  for (const role of ['service_role', 'authenticated']) {
+    const forged = await call('/websites?select=fqdn', person(OWNER_SUBJECT, { htp_role: role }))
+    assert.equal(forged.status, 403, JSON.stringify(forged.body))
+  }
+  const all = await call('/websites?select=fqdn&order=fqdn', service())
+  assert.deepEqual(all.body, [{ fqdn: 'mine.example.com' }, { fqdn: 'theirs.example.com' }])
+  assert.equal((await identity(service())).body.role, 'service_role')
+  assert.equal((await identity(service({ sub: OWNER }))).body.uid, OWNER)
+})
+
+test('ensure_user creates an account once and only for the service role', async () => {
+  const args = { method: 'POST', body: JSON.stringify({ p_issuer: IDP, p_subject: '404961330831887777', p_email: 'new@example.test' }) }
+  const first = await call('/rpc/ensure_user', service(), args)
+  assert.equal(first.status, 200); assert.match(first.body, /^[0-9a-f-]{36}$/)
+  assert.equal((await call('/rpc/ensure_user', service(), args)).body, first.body)
+  assert.equal((await identity(person('404961330831887777'))).body.uid, first.body)
+  for (const bearer of [person(OWNER_SUBJECT), undefined]) assert.ok([401, 403, 404].includes((await call('/rpc/ensure_user', bearer, args)).status))
+})
+
+test('signing keys can be replaced without a restart', async () => {
+  const jwks = JSON.parse(readFileSync(join(state, 'jwks.json'), 'utf8'))
+  const set = async keys => { psql(`alter role authenticator set pgrst.jwt_secret = '${JSON.stringify({ keys })}'`); await reload('config') }
+  try {
+    await set(jwks.keys.filter(item => item.kid !== 'local-idp'))
+    assert.equal((await identity(person(OWNER_SUBJECT))).status, 401)
+    assert.equal((await identity(service())).status, 200)
+  } finally { await set(jwks.keys) }
+  assert.equal((await identity(person(OWNER_SUBJECT))).body.uid, OWNER)
+})

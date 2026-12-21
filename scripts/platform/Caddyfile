@@ -1,0 +1,18 @@
+# Data gateway: keeps the URL shape the API, dashboard and workers already use.
+#   /rest/v1/*       -> PostgREST (prefix removed)
+#   /functions/v1/*  -> background function service (added in a later task)
+{
+	admin off
+	auto_https off
+}
+:8000 {
+	handle_path /rest/v1/* {
+		reverse_proxy 127.0.0.1:3000
+	}
+	handle /functions/v1/* {
+		respond "function service not deployed" 503
+	}
+	handle {
+		respond 404
+	}
+}

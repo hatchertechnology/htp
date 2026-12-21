@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Local HTP data platform on stock images: PostgreSQL 17, PostgREST and a small
+# gateway. No Supabase service or image is involved.
+#
+#   scripts/platform/stack.sh up      start, apply baseline + migrations, load keys
+#   scripts/platform/stack.sh check   run the platform checks against a running stack
+#   scripts/platform/stack.sh test    up, check, down (exit status is the check's)
+#   scripts/platform/stack.sh down    remove the containers and generated keys
+#
+# Environment: HTP_STACK (pod name, default htp-platform), HTP_STACK_PG_PORT
+# (default 54320), HTP_STACK_PORT (gateway, default 54321).
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+pod="${HTP_STACK:-htp-platform}"
+pg_port="${HTP_STACK_PG_PORT:-54320}"
+gw_port="${HTP_STACK_PORT:-54321}"
+state="$root/.local/platform/$pod"
+# Pinned by digest. PostgREST's pre-request role switch is not documented
+# behaviour, so an upgrade must pass `check` before the digest changes.
+pg_image="docker.io/library/postgres@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a"
+rest_image="docker.io/postgrest/postgrest@sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe" # v16.8
+gw_image="docker.io/library/caddy:2.10"
+audience="htp-fixture-audience"
+
+down() {
+  podman pod rm -f "$pod" >/dev/null 2>&1 || true
+  rm -rf "$state"
+}
+
+up() {
+  down
+  mkdir -p "$state"; chmod 700 "$state"
+  # Two signers: HTP's own service key, and a stand-in identity provider.
+  node "$root/scripts/platform/keys.mjs" "$state" "$audience"
+  podman pod create --name "$pod" -p "127.0.0.1:$pg_port:5432" -p "127.0.0.1:$gw_port:8000" >/dev/null
+  podman run -d --pod "$pod" --name "$pod-db" -e POSTGRES_PASSWORD=local-only "$pg_image" >/dev/null
+  for _ in $(seq 60); do
+    podman exec "$pod-db" pg_isready -q -h 127.0.0.1 -U postgres 2>/dev/null && break; sleep 1
+  done
+  sleep 1
+  PSQL="podman exec -i $pod-db psql -U postgres" "$root/scripts/platform/migrate.sh"
+  podman exec -i "$pod-db" psql -U postgres -X -q -v ON_ERROR_STOP=1 -v jwks="$(cat "$state/jwks.json")" <<'SQL'
+alter role authenticator password 'local-only';
+-- PostgREST reads its keys from the database, so they can change without a restart.
+select format('alter role authenticator set pgrst.jwt_secret = %L', :'jwks') \gexec
+SQL
+  podman run -d --pod "$pod" --name "$pod-rest" \
+    -e PGRST_DB_URI="postgres://authenticator:local-only@127.0.0.1:5432/postgres" \
+    -e PGRST_DB_SCHEMAS=public -e PGRST_DB_ANON_ROLE=anon \
+    -e PGRST_DB_PRE_REQUEST=auth.pre_request \
+    -e PGRST_JWT_ROLE_CLAIM_KEY='$.htp_role' -e PGRST_JWT_AUD="$audience" \
+    -e PGRST_DB_POOL=5 "$rest_image" >/dev/null
+  podman run -d --pod "$pod" --name "$pod-gw" \
+    -v "$root/scripts/platform/Caddyfile:/etc/caddy/Caddyfile:ro,Z" "$gw_image" >/dev/null
+  for _ in $(seq 30); do
+    curl -fsS "http://127.0.0.1:$gw_port/rest/v1/" >/dev/null 2>&1 && { echo "stack up: http://127.0.0.1:$gw_port"; return 0; }
+    sleep 1
+  done
+  podman logs "$pod-rest" >&2 || true
+  echo "stack did not become ready" >&2; return 1
+}
+
+check() {
+  HTP_STACK_STATE="$state" HTP_STACK_URL="http://127.0.0.1:$gw_port" \
+    HTP_STACK_PSQL="podman exec -i $pod-db psql -U postgres" \
+    node --test "$root/scripts/platform/check.test.mjs"
+}
+
+case "${1:-}" in
+  up) up ;;
+  down) down ;;
+  check) check ;;
+  test) up; rc=0; check || rc=$?; down; exit "$rc" ;;
+  *) sed -n '2,12p' "$0" >&2; exit 2 ;;
+esac
