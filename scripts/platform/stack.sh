@@ -20,6 +20,9 @@ state="$root/.local/platform/$pod"
 pg_image="docker.io/library/postgres@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a"
 rest_image="docker.io/postgrest/postgrest@sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe" # v16.8
 gw_image="docker.io/library/caddy:2.10"
+fn_image="docker.io/denoland/deno:2.9.7"
+# name:port, matching scripts/platform/Caddyfile
+functions="google-sync:9001 bing-sync:9002 form-notifications:9003 form-verify:9004 form-confirm-recipient:9005"
 audience="htp-fixture-audience"
 
 down() {
@@ -50,6 +53,19 @@ SQL
     -e PGRST_DB_PRE_REQUEST=auth.pre_request \
     -e PGRST_JWT_ROLE_CLAIM_KEY='$.htp_role' -e PGRST_JWT_AUD="$audience" \
     -e PGRST_DB_POOL=5 "$rest_image" >/dev/null
+  # Each function is the same Deno code Supabase's edge runtime ran, started as
+  # a plain process. It reaches the database only through the gateway.
+  for entry in $functions; do
+    podman run -d --pod "$pod" --name "$pod-fn-${entry%%:*}" \
+      -v "$root/supabase/functions:/functions:ro,Z" -w /functions \
+      -e DENO_SERVE_ADDRESS="tcp:127.0.0.1:${entry##*:}" \
+      -e SUPABASE_URL="http://127.0.0.1:8000" -e SUPABASE_ANON_KEY=unused \
+      -e SUPABASE_SERVICE_ROLE_KEY="$(cat "$state/service-token.txt")" \
+      -e GOOGLE_SYNC_SECRET=local-google-sync -e BING_SYNC_SECRET=local-bing-sync \
+      -e FORMS_NOTIFICATION_SECRET=local-forms-notify \
+      -e BING_GRANT_KEY="$(head -c 32 /dev/zero | base64)" -e BING_CLIENT_ID=local -e BING_CLIENT_SECRET=local \
+      "$fn_image" run --no-check --allow-net --allow-env "${entry%%:*}/index.ts" >/dev/null
+  done
   podman run -d --pod "$pod" --name "$pod-gw" \
     -v "$root/scripts/platform/Caddyfile:/etc/caddy/Caddyfile:ro,Z" "$gw_image" >/dev/null
   for _ in $(seq 30); do

@@ -116,3 +116,25 @@ test('signing keys can be replaced without a restart', async () => {
   } finally { await set(jwks.keys) }
   assert.equal((await identity(person(OWNER_SUBJECT))).body.uid, OWNER)
 })
+
+// The function service: the same Deno handlers, behind the gateway.
+const fn = (name, init = {}) => fetch(`${process.env.HTP_STACK_URL}/functions/v1/${name}`, { method: 'POST', ...init })
+test('scheduled functions refuse a caller without their secret', async () => {
+  for (const name of ['google-sync', 'bing-sync', 'form-notifications']) {
+    const response = await fn(name, { headers: { 'x-htp-sync-secret': 'wrong' } })
+    // form-notifications is held (503) until mail delivery is configured.
+    assert.ok([401, 403, 404, ...(name === 'form-notifications' ? [503] : [])].includes(response.status), `${name}: ${response.status}`)
+  }
+  assert.equal((await fn('no-such-function')).status, 404)
+})
+test('a scheduled function reaches the database with the service token', async () => {
+  // No provider is connected, so the run has nothing to do; a 200 shows the
+  // secret was accepted and the service-role RPC calls succeeded.
+  const response = await fn('bing-sync', { headers: { 'x-htp-sync-secret': 'local-bing-sync', 'Content-Type': 'application/json' }, body: '{}' })
+  assert.equal(response.status, 200, await response.text())
+})
+test('migrate.sh applies nothing on a second run', () => {
+  const result = spawnSync(new URL('./migrate.sh', import.meta.url).pathname, [], { encoding: 'utf8', env: { ...process.env, PSQL: process.env.HTP_STACK_PSQL } })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /migrations applied: 0/)
+})

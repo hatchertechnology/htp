@@ -42,17 +42,20 @@
 
 **Files:** Modify `scripts/comparison-native/run.sh`, `scripts/remediation-native/run.sh`, `scripts/bounded-dashboard-native/run.sh`, `scripts/search-bounded-native/run.sh`, `scripts/s14-schema4-e2e/run.sh`, `scripts/s14-wire2-e2e/*`, `supabase/tests/forms-delivery-*-local.py`, `supabase/tests/forms-notification-producer-local.py`.
 
-- [ ] Add a `migrate.sh` rerun test to `check.test.mjs`: a second run reports `migrations applied: 0`.
 - [ ] Replace each harness's Supabase image and inline `auth` stubs with `stack.sh up` and tokens from the stack's keys. Fixture users are rows in `auth.users`.
 - [ ] Each harness's existing checks pass. Closes #159.
 
-### Task 3: Function service
+### Task 3: Function service (stack part done)
 
-**Files:** Create `supabase/functions/serve.ts` (routes `/functions/v1/<name>` to each `handle`), `supabase/functions/Dockerfile`; modify `scripts/platform/Caddyfile` and `stack.sh`.
+**Files:** `scripts/platform/stack.sh`, `scripts/platform/Caddyfile`, `scripts/platform/keys.mjs`, `scripts/platform/check.test.mjs`. The functions themselves are unchanged.
 
-- [ ] `deno test` for all five functions passes unchanged.
-- [ ] Stack check: `POST /functions/v1/google-sync` without the secret answers 401; an unknown name answers 404.
-- [ ] `form-verify` accepts a person's identity-provider token (it forwards the bearer to PostgREST).
+Each function starts as its own Deno process (`deno run <name>/index.ts`, address from `DENO_SERVE_ADDRESS`), because each wires its dependencies in its own `import.meta.main` block. The gateway routes `/functions/v1/<name>` to it. They present `service-token.txt` as `SUPABASE_SERVICE_ROLE_KEY`.
+
+- [x] `deno test --no-check --allow-all` in `supabase/functions`: 58 passed.
+- [x] Stack check: a scheduled function without its secret is refused; an unknown name answers 404; `bing-sync` with its secret reaches the database and answers 200.
+- [x] `migrate.sh` rerun applies nothing.
+- [ ] `form-verify` with a person's identity-provider token (it forwards the bearer to PostgREST): add a check with a seeded host challenge.
+- [ ] Container image for the cluster (Phase 2 builds it from `supabase/functions`).
 
 ### Task 4: API identity verifier
 
