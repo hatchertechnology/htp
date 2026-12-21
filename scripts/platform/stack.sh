@@ -45,19 +45,16 @@ up() {
   PSQL="podman exec -i $pod-db psql -U postgres" "$root/scripts/platform/migrate.sh"
   podman exec -i "$pod-db" psql -U postgres -X -q -v ON_ERROR_STOP=1 -v jwks="$(cat "$state/jwks.json")" <<'SQL'
 alter role authenticator password 'local-only';
--- PostgREST reads its keys from the database, so they can change without a restart.
 -- HTP's own key is installed by an administrator. The provider's keys are
 -- copied in by the scheduler container, as in a deployment.
 insert into platform.signing_keys (kid, jwk)
   select k->>'kid', k from jsonb_array_elements(:'jwks'::jsonb->'keys') k where k->>'kid' = 'local-htp'
   on conflict (kid) do update set jwk = excluded.jwk;
-select format('alter role authenticator set pgrst.jwt_secret = %L',
-  jsonb_build_object('keys', (select jsonb_agg(jwk) from platform.signing_keys))::text) \gexec
 SQL
   podman run -d --pod "$pod" --name "$pod-rest" \
     -e PGRST_DB_URI="postgres://authenticator:local-only@127.0.0.1:5432/postgres" \
     -e PGRST_DB_SCHEMAS=public -e PGRST_DB_ANON_ROLE=anon \
-    -e PGRST_DB_PRE_REQUEST=auth.pre_request \
+    -e PGRST_DB_PRE_CONFIG=platform.pre_config -e PGRST_DB_PRE_REQUEST=auth.pre_request \
     -e PGRST_JWT_ROLE_CLAIM_KEY='$.htp_role' -e PGRST_JWT_AUD="$audience" \
     -e PGRST_DB_POOL=5 "$rest_image" >/dev/null
   # Each function is the same Deno code Supabase's edge runtime ran, started as
@@ -84,7 +81,7 @@ SQL
     -e HTP_IDENTITY_JWKS_URL="http://127.0.0.1:8000/fixture-idp/keys" \
     "$fn_image" run --no-check --allow-net --allow-env _platform/scheduler.ts >/dev/null
   for _ in $(seq 60); do
-    if podman exec "$pod-db" psql -U postgres -At -c "select rolconfig::text from pg_roles where rolname='authenticator'" 2>/dev/null | grep -q local-idp \
+    if podman exec "$pod-db" psql -U postgres -At -c "select kid from platform.identity_keys" 2>/dev/null | grep -q local-idp \
       && curl -fsS "http://127.0.0.1:$gw_port/rest/v1/" >/dev/null 2>&1; then
       sleep 1; echo "stack up: http://127.0.0.1:$gw_port"; return 0
     fi
