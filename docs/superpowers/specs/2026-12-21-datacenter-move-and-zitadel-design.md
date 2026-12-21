@@ -291,6 +291,20 @@ accepts a test submission; scheduled sync runs.
   connected; the missing schedules and the scanner's old ingest address still
   need fixing before a customer connects a provider or a scan is requested.
 
+## Proven on the managed database (2026-12-21)
+
+- The admin role (`doadmin`) is not a superuser but could create the request
+  roles, including `service_role` with bypass, and grant them to
+  `authenticator`.
+- Four migrations verify that functions are owned and granted by the role
+  named `postgres`. The managed service reserves that name. The migration
+  runner takes `HTP_DB_OWNER=doadmin` and substitutes the pinned owner name as
+  each file is sent; the files are unchanged. With that, all 61 migrations
+  applied to an empty database `htp` on the shared cluster. That database now
+  exists with the schema and no data.
+- The cluster allows 25 connections; 14 were in use before HTP connects.
+  PostgREST and the API must stay within a handful, or the cluster is resized.
+
 ## Risks
 
 | Risk | Mitigation |
