@@ -57,15 +57,15 @@ Each function starts as its own Deno process (`deno run <name>/index.ts`, addres
 - [ ] `form-verify` with a person's identity-provider token (it forwards the bearer to PostgREST): add a check with a seeded host challenge.
 - [ ] Container image for the cluster (Phase 2 builds it from `supabase/functions`).
 
-### Task 4: API identity verifier
+### Task 4: API identity verifier (done)
 
-**Files:** Modify `apps/api/src/auth.rs`, `apps/api/src/lib.rs`, `apps/api/tests/auth.rs`.
+**Files:** `apps/api/src/auth.rs`, `apps/api/src/lib.rs`, `apps/api/src/oauth.rs`, `scripts/platform/api.test.mjs`, `scripts/platform/stack.sh` (`check-api`).
 
-**Interfaces produced:** `IdentityAuth::new(issuer: &str, jwks_url: &str, audience: &str)`; environment `HTP_IDENTITY_ISSUER`, `HTP_IDENTITY_JWKS_URL`, `HTP_IDENTITY_AUDIENCE`, `HTP_DATA_URL`, `HTP_SERVICE_TOKEN`.
+**Interfaces produced:** `SupabaseAuth::identity(issuer, jwks_url, audience, data_url, service_token)`, `SupabaseAuth::from_env()`; environment `HTP_IDENTITY_ISSUER` (selects this mode), `HTP_IDENTITY_JWKS_URL`, `HTP_IDENTITY_AUDIENCE`, `HTP_DATA_URL`, `HTP_SERVICE_TOKEN`. Without `HTP_IDENTITY_ISSUER` the API verifies Supabase Auth tokens as before, so the current deployment and `tests/auth.rs` are unaffected. The Supabase mode is removed in Phase 5.
 
-- [ ] Failing tests first: numeric subject accepted; `aud` array containing the audience accepted; wrong issuer, wrong audience, expired, HS256 and unknown `kid` refused; `AuthenticatedUser.id` is the uuid returned by `ensure_user`.
-- [ ] Implement; keep the 300 s key cache and 30 s refresh limit.
-- [ ] API integration test against the stack: sign in as a new subject, create a website, read it back through `/rest/v1` with the same token.
+- [x] Unit tests: numeric subject and list audience accepted and resolved through `ensure_user` once; wrong issuer, wrong audience, expired, empty or oversized subject, HS256 and unknown `kid` refused before any lookup; a failed lookup is 503 and is not cached.
+- [x] `scripts/platform/stack.sh check-api`: first sign-in creates the account, a website created through the API is read back through `/rest/v1` with the same token and the same owner id.
+- [ ] Phase 3 must restrict who gets an account: `ensure_user` runs for any verified token carrying the HTP audience. Require an HTP project role in the identity provider before inviting customers.
 
 ### Task 5: CI
 

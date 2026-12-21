@@ -32,9 +32,7 @@ use htp_shared::MessageResponse;
 
 /// Build the REST and MCP application.
 pub fn app() -> Router {
-    let project_url =
-        std::env::var("SUPABASE_URL").unwrap_or_else(|_| auth::SUPABASE_URL.to_owned());
-    app_with_auth(auth::SupabaseAuth::new(&project_url))
+    app_with_auth(auth::SupabaseAuth::from_env())
 }
 
 /// Build the application with a shared verifier for the selected Supabase project.
@@ -90,7 +88,7 @@ pub fn app_with_capabilities(
     analytics: analytics::AnalyticsClient,
     capabilities: RolloutCapabilities,
 ) -> Router {
-    let oauth_routes = oauth::router(auth.project_url());
+    let oauth_routes = oauth::router(auth.authorization_server());
     let provider_oauth = provider_oauth::OAuth::from_env();
     let seosmith_ingest = seosmith::ingest_router(websites.clone());
     let s14_policy_ingest = s14_worker::router(websites.clone());

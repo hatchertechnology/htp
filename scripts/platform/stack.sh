@@ -3,8 +3,9 @@
 # gateway. No Supabase service or image is involved.
 #
 #   scripts/platform/stack.sh up      start, apply baseline + migrations, load keys
-#   scripts/platform/stack.sh check   run the platform checks against a running stack
-#   scripts/platform/stack.sh test    up, check, down (exit status is the check's)
+#   scripts/platform/stack.sh check       run the platform checks against a running stack
+#   scripts/platform/stack.sh check-api   start the API (target/debug/htp-api) and run its sign-in checks
+#   scripts/platform/stack.sh test        up, check, check-api when the API is built, down
 #   scripts/platform/stack.sh down    remove the containers and generated keys
 #
 # Environment: HTP_STACK (pod name, default htp-platform), HTP_STACK_PG_PORT
@@ -67,7 +68,8 @@ SQL
       "$fn_image" run --no-check --allow-net --allow-env "${entry%%:*}/index.ts" >/dev/null
   done
   podman run -d --pod "$pod" --name "$pod-gw" \
-    -v "$root/scripts/platform/Caddyfile:/etc/caddy/Caddyfile:ro,Z" "$gw_image" >/dev/null
+    -v "$root/scripts/platform/Caddyfile:/etc/caddy/Caddyfile:ro,Z" \
+    -v "$state/jwks.json:/srv/fixture/jwks.json:ro,Z" "$gw_image" >/dev/null
   for _ in $(seq 30); do
     curl -fsS "http://127.0.0.1:$gw_port/rest/v1/" >/dev/null 2>&1 && { echo "stack up: http://127.0.0.1:$gw_port"; return 0; }
     sleep 1
@@ -82,10 +84,33 @@ check() {
     node --test "$root/scripts/platform/check.test.mjs"
 }
 
+# Starts the API from this checkout against the stack and runs the sign-in checks.
+check_api() {
+  local api_port="${HTP_STACK_API_PORT:-54322}" bin="$root/target/debug/htp-api"
+  [[ -x "$bin" ]] || { echo "build first: cargo build -p htp-api" >&2; return 1; }
+  env BIND_ADDR="127.0.0.1:$api_port" \
+    HTP_IDENTITY_ISSUER="https://idp.fixture.test" \
+    HTP_IDENTITY_JWKS_URL="http://127.0.0.1:$gw_port/fixture-idp/keys" \
+    HTP_IDENTITY_AUDIENCE="$audience" HTP_DATA_URL="http://127.0.0.1:$gw_port" \
+    HTP_SERVICE_TOKEN="$(cat "$state/service-token.txt")" \
+    SUPABASE_URL="http://127.0.0.1:$gw_port" SUPABASE_PUBLISHABLE_KEY=unused \
+    MCP_RESOURCE_URL="http://127.0.0.1:$api_port/mcp/secured" \
+    "$bin" >"$state/api.log" 2>&1 &
+  local api_pid=$! rc=0
+  for _ in $(seq 30); do curl -fsS "http://127.0.0.1:$api_port/" >/dev/null 2>&1 && break; sleep 0.5; done
+  HTP_STACK_STATE="$state" HTP_STACK_URL="http://127.0.0.1:$gw_port" HTP_STACK_API="http://127.0.0.1:$api_port" \
+    HTP_STACK_PSQL="podman exec -i $pod-db psql -U postgres" \
+    node --test "$root/scripts/platform/api.test.mjs" || rc=$?
+  kill "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true
+  [[ $rc -eq 0 ]] || tail -20 "$state/api.log" >&2
+  return "$rc"
+}
+
 case "${1:-}" in
   up) up ;;
   down) down ;;
   check) check ;;
-  test) up; rc=0; check || rc=$?; down; exit "$rc" ;;
+  check-api) check_api ;;
+  test) up; rc=0; check || rc=$?; if [[ $rc -eq 0 && -x "$root/target/debug/htp-api" ]]; then check_api || rc=$?; fi; down; exit "$rc" ;;
   *) sed -n '2,12p' "$0" >&2; exit 2 ;;
 esac

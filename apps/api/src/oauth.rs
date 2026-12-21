@@ -1,4 +1,4 @@
-//! OAuth discovery for the protected MCP resource. Supabase owns code/PKCE/token handling.
+//! OAuth discovery for the protected MCP resource. The authorization server owns code/PKCE/token handling.
 use axum::{Json, Router, routing::get};
 use serde_json::json;
 
@@ -16,11 +16,11 @@ pub(crate) fn metadata_url() -> String {
     )
 }
 
-pub(crate) fn router(project_url: &str) -> Router {
+pub(crate) fn router(authorization_server: &str) -> Router {
     let metadata = json!({
         "resource": resource_url(),
         "resource_name": "Hatch website data",
-        "authorization_servers": [format!("{}/auth/v1", project_url.trim_end_matches('/'))],
+        "authorization_servers": [authorization_server],
         "scopes_supported": ["openid", "email", "profile", "offline_access"],
         "bearer_methods_supported": ["header"],
         "resource_documentation": "https://htp.hatchtech.dev/mcp"
