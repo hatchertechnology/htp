@@ -18,7 +18,7 @@ async function connect() {
 }
 async function disconnect() {
   busy.value = true; error.value = ''
-  try { await ws.request('/api/bing/connection', { method: 'DELETE' }); await ws.checkBing() }
+  try { await ws.disconnectProvider('bing') }
   catch (cause) { error.value = failureMessage(cause) }
   finally { busy.value = false }
 }

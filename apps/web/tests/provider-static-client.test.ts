@@ -124,3 +124,31 @@ it.each(['google', 'bing'] as const)('allows only the fixed API %s ticket naviga
   expect(providerAuthorizationUrl(provider, {url}, base)).toBe(url)
   for (const bad of [authUrls[provider], url.replace(base, 'https://evil.test'), url.replace('/start', '/callback'), url.replace(provider, provider === 'google' ? 'bing' : 'google'), url + '#fragment', url + '&next=evil', url + '&ticket=other', url.replace('a'.repeat(43), ''), url.replace('a'.repeat(43), 'short'), url.replace('a'.repeat(43), '!'.repeat(43))]) expect(() => providerAuthorizationUrl(provider, {url: bad}, base)).toThrow()
 })
+// htp#136: the Disconnect button must settle once the server has disconnected,
+// even when the follow-up status read never answers.
+it.each(['google', 'bing'] as const)('disconnects %s without waiting on the status refresh', async provider => {
+  const {ws, fetch, scope} = setup(true)
+  try {
+    await flush()
+    const state = provider === 'google' ? ws.google : ws.bing
+    state.value = {...state.value, connected: true}
+    fetch.mockImplementation((_url: string, options: any) => options?.method === 'DELETE' ? Promise.resolve({connected: false}) : new Promise(() => {}))
+    await ws.disconnectProvider(provider)
+    expect(state.value.connected).toBe(false)
+    expect(fetch).toHaveBeenCalledWith(`${base}/providers/${provider}/connection`, {method: 'DELETE', timeout: 30_000, headers: {Authorization: 'Bearer owner-token'}, retry: 0})
+    expect(fetch).toHaveBeenLastCalledWith(`${base}/providers/${provider}/connection`, {headers: {Authorization: 'Bearer owner-token'}, retry: 0})
+  } finally { scope.stop() }
+})
+it('fails a disconnect that never answers instead of waiting forever', async () => {
+  vi.useFakeTimers()
+  const {ws, fetch, scope} = setup(true)
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    ws.google.value = {...ws.google.value, connected: true}
+    fetch.mockImplementation(() => new Promise(() => {}))
+    const outcome = ws.disconnectProvider('google').then(() => 'resolved', (cause: Error) => cause.message)
+    await vi.advanceTimersByTimeAsync(35_000)
+    expect(await outcome).toMatch(/did not answer/)
+    expect(ws.google.value.connected).toBe(true)
+  } finally { scope.stop(); vi.useRealTimers() }
+})

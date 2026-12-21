@@ -189,6 +189,31 @@ export function useWorkspace() {
     finally { if (auth.user.value?.id === user && generation === sessionGeneration.value) bingReady.value = true }
   }
 
+  // htp#136: the button's loading state must always settle. The DELETE is bounded
+  // twice (transport timeout, then an overall guard that also covers token
+  // retrieval), the result is shown as soon as the server confirms it, and the
+  // follow-up status read is not awaited.
+  async function disconnectProvider(provider: ConnectProvider) {
+    if (provider !== 'google' && provider !== 'bing') throw new Error('Unsupported provider.')
+    const user = auth.user.value?.id
+    const generation = sessionGeneration.value
+    let guard: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        request(`/api/${provider}/connection`, { method: 'DELETE', timeout: 30_000 }),
+        new Promise<never>((_resolve, reject) => { guard = setTimeout(() => reject(new Error('The disconnect request did not answer. Reload to check the connection.')), 35_000) }),
+      ])
+    } finally { clearTimeout(guard) }
+    if (!user || auth.user.value?.id !== user || generation !== sessionGeneration.value) return
+    if (provider === 'google') {
+      google.value = { ...google.value, connected: false, analytics: false, search: false, business: false, reauthorizationRequired: false }
+      void checkGoogle()
+    } else {
+      bing.value = { ...bing.value, connected: false, reauthorizationRequired: false }
+      void checkBing()
+    }
+  }
+
   function selectWebsite(id: string): boolean {
     if (typeof id !== 'string' || !sites.value.some(site => site.id === id)) return false
     selectedId.value = id
@@ -261,7 +286,7 @@ export function useWorkspace() {
   onMounted(() => { if (auth.user.value && !sites.value.length) void load() })
   return {
     ...auth, sites, selectedId, selected, loading, error, google, connectionReady, bing, bingReady, bingError,
-    providerConnectAvailable, connectProvider, request, load, checkGoogle, checkBing,
+    providerConnectAvailable, connectProvider, disconnectProvider, request, load, checkGoogle, checkBing,
     sitesTruncated, contextReady, selectWebsite, range,
   }
 }

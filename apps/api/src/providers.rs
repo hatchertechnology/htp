@@ -41,23 +41,23 @@ async fn owner_inspect(
 }
 
 async fn google_status(headers: HeaderMap) -> Response {
-    connection(headers, reqwest::Method::GET, "/api/google/connection").await
+    connection(headers, "google", false).await
 }
 async fn google_disconnect(headers: HeaderMap) -> Response {
-    connection(headers, reqwest::Method::DELETE, "/api/google/connection").await
+    connection(headers, "google", true).await
 }
 async fn bing_status(headers: HeaderMap) -> Response {
-    connection(headers, reqwest::Method::GET, "/api/bing/connection").await
+    connection(headers, "bing", false).await
 }
 async fn bing_disconnect(headers: HeaderMap) -> Response {
-    connection(headers, reqwest::Method::DELETE, "/api/bing/connection").await
+    connection(headers, "bing", true).await
 }
 
-async fn connection(headers: HeaderMap, method: reqwest::Method, path: &'static str) -> Response {
-    rest_response(crate::mcp::web_management_call(&headers, method, path, None).await)
+async fn connection(headers: HeaderMap, provider: &'static str, disconnect: bool) -> Response {
+    rest_response(crate::mcp::provider_connection_call(&headers, provider, disconnect).await)
 }
 
-// Adapt the shared MCP bridge envelope without changing its error mapping.
+// Adapt the shared MCP result envelope without changing its error mapping.
 fn rest_response(result: CallToolResult) -> Response {
     let failed = result.is_error == Some(true);
     let mut value = result.structured_content.unwrap_or_else(|| {
@@ -118,83 +118,32 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
+    // HTP_ROLLOUT_PROVIDER_OAUTH is unset under test, so a signed-in request is
+    // refused here with an explicit status and no upstream detail.
     #[tokio::test]
-    async fn local_provider_fixtures_preserve_json_and_map_errors() {
-        let upstream = Router::new().route("/{*path}", axum::routing::any(
-            |headers: HeaderMap, method: reqwest::Method, uri: axum::http::Uri| async move {
-                assert_eq!(headers["authorization"], "Bearer owner-token");
-                assert!(!headers.contains_key("cookie"));
-                assert!(!headers.contains_key("origin"));
-                assert!(!headers.contains_key("x-google-access-token"));
-                let path = uri.path();
-                if let Some(status) = path.strip_prefix("/error/") {
-                    return (StatusCode::from_u16(status.parse().unwrap()).unwrap(), Json(serde_json::json!({"statusCode": status, "message":"PRIVATE"})));
-                }
-                let value = if method == reqwest::Method::DELETE {
-                    serde_json::json!({"connected":false})
-                } else if path.contains("google") {
-                    serde_json::json!({"connected":true,"configured":true,"analytics":true,"search":false,"business":false,"reauthorizationRequired":false})
-                } else {
-                    serde_json::json!({"configured":true,"connected":false,"reauthorizationRequired":true})
-                };
-                (StatusCode::OK, Json(value))
-            }
-        ));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
-        let mut headers = HeaderMap::new();
-        headers.insert("authorization", "Bearer owner-token".parse().unwrap());
-        headers.insert("cookie", "secret".parse().unwrap());
-        headers.insert("origin", "https://dashboard.example".parse().unwrap());
-        for provider in ["google", "bing"] {
-            for method in [reqwest::Method::GET, reqwest::Method::DELETE] {
-                let result = crate::mcp::web_management_request(
-                    &origin,
-                    &headers,
-                    method.clone(),
-                    &format!("/api/{provider}/connection"),
-                    None,
-                )
-                .await;
-                let expected = result.structured_content.clone().unwrap();
-                let response = rest_response(result);
-                assert_eq!(response.status(), StatusCode::OK);
-                let value: serde_json::Value =
-                    serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
-                        .unwrap();
-                assert_eq!(value, expected);
-                if method == reqwest::Method::DELETE {
-                    assert_eq!(value, serde_json::json!({"connected":false}));
-                }
-            }
-        }
-        for (status, code) in [
-            (400, "invalid_request"),
-            (422, "invalid_request"),
-            (401, "authorization_required"),
-            (403, "access_denied"),
-            (404, "access_denied"),
-            (429, "quota_exceeded"),
-            (503, "provider_unavailable"),
-            (302, "provider_unavailable"),
+    async fn held_provider_routes_answer_503_without_forwarding() {
+        for (method, uri) in [
+            ("GET", "/providers/google/connection"),
+            ("DELETE", "/providers/bing/connection"),
         ] {
-            let result = crate::mcp::web_management_request(
-                &origin,
-                &headers,
-                reqwest::Method::GET,
-                &format!("/error/{status}"),
-                None,
-            )
-            .await;
-            let response = rest_response(result);
-            assert_eq!(response.status().as_u16(), status);
+            let response = router()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("authorization", "Bearer owner-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(response.headers()["cache-control"], "private, no-store");
             let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
             let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(value["code"], code);
-            assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE"));
+            assert_eq!(value["code"], "provider_unavailable");
+            assert_eq!(value["status"], 503);
         }
-        server.abort();
     }
 
     #[tokio::test]
