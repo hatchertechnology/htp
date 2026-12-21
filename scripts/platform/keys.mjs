@@ -1,7 +1,7 @@
 // Generates the local stack's signing keys and the key set PostgREST trusts.
 //   node keys.mjs <state-dir> <audience>
 // Writes htp-key.pem (HTP's own signer), idp-key.pem (stand-in identity
-// provider), jwks.json (both public keys), audience.txt and service-token.txt
+// provider), jwks.json (both public keys), idp-jwks.json (the provider's only), audience.txt and service-token.txt
 // (the service-role token the API and function service present). Local use only.
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
@@ -18,6 +18,7 @@ for (const kid of ['htp', 'idp']) {
   keys.push({ ...publicKey.export({ format: 'jwk' }), kid: `local-${kid}`, use: 'sig', alg: 'RS256' })
 }
 writeFileSync(join(dir, 'jwks.json'), JSON.stringify({ keys }))
+writeFileSync(join(dir, 'idp-jwks.json'), JSON.stringify({ keys: keys.filter(key => key.kid === 'local-idp') }))
 writeFileSync(join(dir, 'audience.txt'), audience)
 const b64 = value => Buffer.from(JSON.stringify(value)).toString('base64url')
 const now = Math.floor(Date.now() / 1000)

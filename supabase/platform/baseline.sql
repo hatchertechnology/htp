@@ -118,3 +118,48 @@ create table if not exists platform.migrations (
   applied_at timestamptz not null default now()
 );
 revoke all on schema platform from public;
+
+-- Signing keys the data API trusts.
+-- HTP's own public keys live in platform.signing_keys and are managed by an
+-- administrator. The identity provider's keys change when it rotates them, so
+-- the scheduler passes the provider's current set to
+-- public.platform_set_identity_keys with the service token. That function
+-- always keeps HTP's own keys, so a bad or empty provider set cannot lock the
+-- service out of the database.
+create table if not exists platform.signing_keys (
+  kid text primary key check (kid <> ''),
+  jwk jsonb not null check (jwk->>'kty' = 'RSA' and not jwk ? 'd' and jwk->>'kid' = kid)
+);
+
+create or replace function public.platform_set_identity_keys(p_keys jsonb)
+returns integer language plpgsql security definer set search_path = '' as $$
+declare own jsonb; provider jsonb; merged jsonb;
+begin
+  if jsonb_typeof(p_keys) is distinct from 'array' or jsonb_array_length(p_keys) > 16 then
+    raise exception 'identity_keys_invalid' using errcode = '22023';
+  end if;
+  if exists (
+    select from jsonb_array_elements(p_keys) k
+    where jsonb_typeof(k) <> 'object' or k->>'kty' is distinct from 'RSA' or k ? 'd'
+      or coalesce(k->>'kid', '') = '' or coalesce(k->>'n', '') = '' or coalesce(k->>'e', '') = ''
+      or exists (select from platform.signing_keys s where s.kid = k->>'kid')
+  ) then
+    raise exception 'identity_keys_invalid' using errcode = '22023';
+  end if;
+  select coalesce(jsonb_agg(jwk order by kid), '[]'::jsonb) into own from platform.signing_keys;
+  if jsonb_array_length(own) = 0 then raise exception 'own_signing_key_missing' using errcode = '55000'; end if;
+  select coalesce(jsonb_agg(jsonb_build_object('kty', k->'kty', 'kid', k->'kid', 'n', k->'n', 'e', k->'e',
+    'alg', coalesce(k->'alg', '"RS256"'::jsonb), 'use', '"sig"'::jsonb) order by k->>'kid'), '[]'::jsonb)
+    into provider from jsonb_array_elements(p_keys) k;
+  merged := jsonb_build_object('keys', own || provider);
+  if merged::text is distinct from (
+    select substr(c, length('pgrst.jwt_secret=') + 1) from pg_catalog.pg_roles r, unnest(r.rolconfig) c
+    where r.rolname = 'authenticator' and c like 'pgrst.jwt_secret=%'
+  ) then
+    execute format('alter role authenticator set pgrst.jwt_secret = %L', merged::text);
+    notify pgrst, 'reload config';
+  end if;
+  return jsonb_array_length(provider);
+end $$;
+revoke all on function public.platform_set_identity_keys(jsonb) from public, anon, authenticated;
+grant execute on function public.platform_set_identity_keys(jsonb) to service_role;

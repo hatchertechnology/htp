@@ -106,14 +106,35 @@ test('ensure_user creates an account once and only for the service role', async 
   for (const bearer of [person(OWNER_SUBJECT), undefined]) assert.ok([401, 403, 404].includes((await call('/rpc/ensure_user', bearer, args)).status))
 })
 
-test('signing keys can be replaced without a restart', async () => {
-  const jwks = JSON.parse(readFileSync(join(state, 'jwks.json'), 'utf8'))
-  const set = async keys => { psql(`alter role authenticator set pgrst.jwt_secret = '${JSON.stringify({ keys })}'`); await reload('config') }
+test('the provider key set is replaced through the data API without a restart', async () => {
+  const provider = JSON.parse(readFileSync(join(state, 'jwks.json'), 'utf8')).keys.filter(item => item.kid !== 'local-htp')
+  const set = async keys => {
+    const response = await call('/rpc/platform_set_identity_keys', service(), { method: 'POST', body: JSON.stringify({ p_keys: keys }) })
+    await reload('config')
+    return response
+  }
   try {
-    await set(jwks.keys.filter(item => item.kid !== 'local-idp'))
+    assert.equal((await set([])).body, 0)
     assert.equal((await identity(person(OWNER_SUBJECT))).status, 401)
+    // HTP's own key is never removed, so the service token still works.
     assert.equal((await identity(service())).status, 200)
-  } finally { await set(jwks.keys) }
+  } finally { assert.equal((await set(provider)).body, provider.length) }
+  assert.equal((await identity(person(OWNER_SUBJECT))).body.uid, OWNER)
+})
+
+test('the provider key set is refused from other callers and when it is unsafe', async () => {
+  const provider = JSON.parse(readFileSync(join(state, 'jwks.json'), 'utf8')).keys.filter(item => item.kid !== 'local-htp')
+  for (const bearer of [person(OWNER_SUBJECT), undefined]) {
+    assert.ok([401, 403, 404].includes((await call('/rpc/platform_set_identity_keys', bearer, { method: 'POST', body: JSON.stringify({ p_keys: provider }) })).status))
+  }
+  const unsafe = [
+    [{ ...provider[0], d: 'private-part' }],
+    [{ ...provider[0], kid: 'local-htp' }],
+    [{ ...provider[0], kty: 'oct' }],
+    [{ kty: 'RSA', kid: 'no-modulus', e: 'AQAB' }],
+    { keys: provider },
+  ]
+  for (const keys of unsafe) assert.equal((await call('/rpc/platform_set_identity_keys', service(), { method: 'POST', body: JSON.stringify({ p_keys: keys }) })).status, 400)
   assert.equal((await identity(person(OWNER_SUBJECT))).body.uid, OWNER)
 })
 

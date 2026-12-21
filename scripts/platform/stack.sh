@@ -46,7 +46,13 @@ up() {
   podman exec -i "$pod-db" psql -U postgres -X -q -v ON_ERROR_STOP=1 -v jwks="$(cat "$state/jwks.json")" <<'SQL'
 alter role authenticator password 'local-only';
 -- PostgREST reads its keys from the database, so they can change without a restart.
-select format('alter role authenticator set pgrst.jwt_secret = %L', :'jwks') \gexec
+-- HTP's own key is installed by an administrator. The provider's keys are
+-- copied in by the scheduler container, as in a deployment.
+insert into platform.signing_keys (kid, jwk)
+  select k->>'kid', k from jsonb_array_elements(:'jwks'::jsonb->'keys') k where k->>'kid' = 'local-htp'
+  on conflict (kid) do update set jwk = excluded.jwk;
+select format('alter role authenticator set pgrst.jwt_secret = %L',
+  jsonb_build_object('keys', (select jsonb_agg(jwk) from platform.signing_keys))::text) \gexec
 SQL
   podman run -d --pod "$pod" --name "$pod-rest" \
     -e PGRST_DB_URI="postgres://authenticator:local-only@127.0.0.1:5432/postgres" \
@@ -69,11 +75,22 @@ SQL
   done
   podman run -d --pod "$pod" --name "$pod-gw" \
     -v "$root/scripts/platform/Caddyfile:/etc/caddy/Caddyfile:ro,Z" \
-    -v "$state/jwks.json:/srv/fixture/jwks.json:ro,Z" "$gw_image" >/dev/null
-  for _ in $(seq 30); do
-    curl -fsS "http://127.0.0.1:$gw_port/rest/v1/" >/dev/null 2>&1 && { echo "stack up: http://127.0.0.1:$gw_port"; return 0; }
+    -v "$state/idp-jwks.json:/srv/fixture/jwks.json:ro,Z" "$gw_image" >/dev/null
+  # The scheduler copies the stand-in provider's keys to the data API. The
+  # function schedule is left off here; the checks call the functions directly.
+  podman run -d --pod "$pod" --name "$pod-scheduler" \
+    -v "$root/supabase/functions:/functions:ro,Z" -w /functions \
+    -e SUPABASE_URL="http://127.0.0.1:8000" -e SUPABASE_SERVICE_ROLE_KEY="$(cat "$state/service-token.txt")" \
+    -e HTP_IDENTITY_JWKS_URL="http://127.0.0.1:8000/fixture-idp/keys" \
+    "$fn_image" run --no-check --allow-net --allow-env _platform/scheduler.ts >/dev/null
+  for _ in $(seq 60); do
+    if podman exec "$pod-db" psql -U postgres -At -c "select rolconfig::text from pg_roles where rolname='authenticator'" 2>/dev/null | grep -q local-idp \
+      && curl -fsS "http://127.0.0.1:$gw_port/rest/v1/" >/dev/null 2>&1; then
+      sleep 1; echo "stack up: http://127.0.0.1:$gw_port"; return 0
+    fi
     sleep 1
   done
+  podman logs "$pod-scheduler" >&2 || true
   podman logs "$pod-rest" >&2 || true
   echo "stack did not become ready" >&2; return 1
 }
