@@ -176,10 +176,7 @@ impl Lookup {
     /// `None` when the data API or its service key is not configured.
     pub(crate) fn from_env() -> Option<Self> {
         let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-        Some(Self::new(
-            &var("SUPABASE_URL")?,
-            &var("HTP_RUM_SERVICE_KEY").or_else(|| var("FORMS_SERVICE_KEY"))?,
-        ))
+        Some(Self::new(&var("SUPABASE_URL")?, &var("HTP_SERVICE_TOKEN")?))
     }
 
     /// `Err` when the data API could not be asked; nothing is cached then.

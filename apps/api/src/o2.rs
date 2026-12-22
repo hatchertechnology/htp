@@ -79,6 +79,7 @@ impl Breaker {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn is_open(&self) -> bool {
         self.state
             .lock()
@@ -227,10 +228,12 @@ impl O2Client {
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn read_breaker_open(&self) -> bool {
         self.read.is_open()
     }
 
+    #[cfg(test)]
     pub(crate) fn ingest_breaker_open(&self) -> bool {
         self.write.is_open()
     }

@@ -544,6 +544,28 @@ See [Bing reporting setup](docs/bing-sync.md) for the migration, OAuth client,
 encrypted grant configuration, Edge Function and Vault/Cron rollout. The new
 feature requires that configuration before live reporting is available.
 
+## Real user monitoring
+
+HTP can show how a website performs for its actual visitors: page views, Core
+Web Vitals (p75 LCP, INP, CLS, FCP, TTFB), the slowest pages, script errors
+with their stacks, and how many visitors started and submitted each form. The
+owner turns it on per website under **Websites**, then adds the one-line tag
+shown there to the site.
+
+The tag sends events to this API, which forwards them to an OpenObserve
+instance; the browser never learns the store's address or credential. HTP
+stamps the website on every event itself, forwards no visitor IP address, and
+reads no form values. The dashboard reads through the API. When the store is
+down or slow, the "Real users" pane is simply absent; nothing else changes.
+Events sent during an outage are lost.
+
+The feature is off unless all of these are set on the API: `HTP_RUM_O2_URL`,
+`HTP_RUM_O2_ORG`, `HTP_RUM_INGEST_TOKEN`, `HTP_RUM_QUERY_USER` and
+`HTP_RUM_QUERY_TOKEN`. `HTP_RUM_O2_TLS_NAME` names the certificate to expect
+when it differs from the URL's host. `HTP_PUBLIC_API_URL` is the address tags
+call; it defaults to the origin of `MCP_RESOURCE_URL`. See the
+[design](docs/superpowers/specs/2026-12-22-real-user-monitoring-design.md).
+
 ## Seosmith technical SEO audits
 
 HTP accepts website-scoped Seosmith pushes and owner-authenticated JSON imports.
