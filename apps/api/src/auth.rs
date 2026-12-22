@@ -201,7 +201,7 @@ impl SupabaseAuth {
     /// `HTP_SERVICE_TOKEN`, `HTP_IDENTITY_ROLE_CLAIM` or `HTP_IDENTITY_ROLE`
     /// is missing, or when `HTP_IDENTITY_INTROSPECTION_URL` is set without
     /// `HTP_IDENTITY_API_CLIENT_ID`, `HTP_IDENTITY_API_CLIENT_SECRET`,
-    /// `HTP_SIGNING_KEY_PEM` and `HTP_SIGNING_KID`.
+    /// `HTP_SIGNING_KEY_PEM` (or `HTP_SIGNING_KEY_FILE`) and `HTP_SIGNING_KID`.
     #[must_use]
     pub fn from_env() -> Self {
         let Ok(issuer) = std::env::var("HTP_IDENTITY_ISSUER") else {
@@ -229,14 +229,20 @@ impl SupabaseAuth {
         let Ok(introspection_url) = std::env::var("HTP_IDENTITY_INTROSPECTION_URL") else {
             return auth;
         };
+        // The key itself, or the path of a file that holds it.
+        let signing_key = match std::env::var("HTP_SIGNING_KEY_FILE") {
+            Ok(path) => std::fs::read_to_string(&path)
+                .unwrap_or_else(|_| panic!("HTP_SIGNING_KEY_FILE cannot be read")),
+            Err(_) => required("HTP_SIGNING_KEY_PEM"),
+        };
         auth.introspecting(
             &introspection_url,
             &required("HTP_IDENTITY_API_CLIENT_ID"),
             &required("HTP_IDENTITY_API_CLIENT_SECRET"),
-            required("HTP_SIGNING_KEY_PEM").as_bytes(),
+            signing_key.as_bytes(),
             &required("HTP_SIGNING_KID"),
         )
-        .expect("HTP_SIGNING_KEY_PEM is an RSA private key in PEM form")
+        .expect("the signing key is an RSA private key in PEM form")
     }
 
     /// Verifies the caller's token. The second value, when present, is the
@@ -253,7 +259,18 @@ impl SupabaseAuth {
             let forward = Self::mint(identity, opaque, user.id).await?;
             return Ok((user, Some(forward)));
         }
-        self.verify(token).await.map(|user| (user, None))
+        let user = self.verify(token).await?;
+        // A signed provider token is replaced as well. The data API treats a
+        // provider token as an anonymous request until its pre-request step,
+        // so it answers a refused read or write with 401, which reads as an
+        // ended session. With HTP's own token it answers 403.
+        if let Some(identity) = &self.identity
+            && let Some(opaque) = &identity.opaque
+        {
+            let forward = Self::mint(identity, opaque, user.id).await?;
+            return Ok((user, Some(forward)));
+        }
+        Ok((user, None))
     }
 
     async fn introspect(
@@ -507,7 +524,8 @@ pub(crate) async fn require_user(
     };
     if let Some(forward) = forward {
         // Handlers pass the request's token to the data API, which cannot
-        // check an opaque token.
+        // check an opaque token and reports refusals for a provider token as
+        // an ended session.
         let Ok(value) = HeaderValue::from_str(&format!("Bearer {forward}")) else {
             return AuthError::Unavailable.into_response();
         };
@@ -782,16 +800,20 @@ jTCq15D9soMut3r7v7wlXA==
         fixture.auth.admit(OPAQUE).await.ok().unwrap();
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.lookups.load(Ordering::SeqCst), 1);
-        // A signed token still takes the signature path and is not replaced.
-        assert!(
-            fixture
-                .auth
-                .admit(&token(&claims()))
-                .await
-                .ok()
-                .unwrap()
-                .1
-                .is_none()
+        // A signed token takes the signature path, without asking the provider,
+        // and is replaced too: the data API reports refusals for a provider
+        // token as an ended session.
+        let (signed_user, signed_forward) =
+            fixture.auth.admit(&token(&claims())).await.ok().unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        let signed_forward = signed_forward.unwrap();
+        assert_eq!(
+            decode_header(&signed_forward).unwrap().kid.as_deref(),
+            Some("htp-test")
+        );
+        assert_eq!(
+            fixture.auth.verify(&signed_forward).await.ok().unwrap().id,
+            signed_user.id
         );
     }
 

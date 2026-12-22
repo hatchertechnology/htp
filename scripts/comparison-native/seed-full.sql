@@ -1,7 +1,7 @@
 -- Full-mode normal-path fixture: models the R2 state, with the pilot approval row and the eight
 -- comparison grants, so the authenticated owner can import, read, save and replay. The report is a
 -- committed SEOsmith schema-4 fixture. Disposable loopback only.
-insert into auth.users(id) values ('00000000-0000-0000-0000-000000000001'),('00000000-0000-0000-0000-000000000002');
+-- The two accounts (…0001 owner, …0002 other) are added by run.sh with `scripts/platform/stack.sh person`.
 insert into public.websites(id,owner_id,fqdn) values ('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000001','independent.example');
 insert into public.comparison_pilot_approved_sites(website_id,owner_id) values ('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000001');
 grant execute on function public.import_independent_audit(uuid,text,text,jsonb),public.independent_audit_history(uuid,uuid,timestamptz,uuid),public.save_independent_comparison(uuid,uuid,uuid,boolean),public.save_independent_comparison_versioned(uuid,uuid,uuid,boolean,text),public.independent_comparison_history(uuid,timestamptz,uuid),public.independent_comparison_detail(uuid,uuid),public.independent_evidence_fingerprint(uuid),public.delete_independent_audit_evidence(uuid,text,text),public.delete_comparison_pilot_evidence(uuid,uuid[],uuid[],text) to authenticated;

@@ -2,9 +2,9 @@
 
 `concurrency-pg17.py` is a synthetic, disposable PG17 fixture for the
 `20261205000000_comparison_pilot_scope.sql` lock and rollback semantics. It
-starts one loopback-only container from the cached
-`public.ecr.aws/supabase/postgres:17.11.0.004` image with a temporary data
-directory, applies the website, SEOsmith audit, comparison and pilot
+starts one network-less container from the stock PostgreSQL 17 image pinned in
+`scripts/platform/stack.sh` with a temporary data directory, applies the
+platform baseline (`supabase/platform/baseline.sql`), then the website, SEOsmith audit, comparison and pilot
 migrations, and removes the container on exit. It never pulls an image, reads
 hosted credentials or connects to a hosted service.
 
@@ -32,8 +32,8 @@ Run it from the repository root:
 python3 supabase/tests/fixtures/comparison-pilot-scope/concurrency-pg17.py
 ```
 
-It requires a working `docker` (or a `docker` shim over Podman) and the cached
-image above. It is not part of the hosted release; it is disposable fixture
+It requires a working `docker` (or a `docker` shim over Podman) and that image
+cached locally. It is not part of the hosted release; it is disposable fixture
 evidence only.
 
 The default-empty gate, held-ACL and bounded-cleanup behavior is also covered

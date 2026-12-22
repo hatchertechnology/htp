@@ -4,7 +4,7 @@
 SELECT 1/0;
 \quit
 \endif
--- Dedicated local PG17 stack only. The runner creates :owner_id in local Auth.
+-- Dedicated local PG17 stack only. run.sh adds :owner_id with `scripts/platform/stack.sh person`.
 -- Hashes correspond to fixture-only local tokens; never use these outside tests.
 insert into public.websites(id,owner_id,fqdn) values
   ('11111111-1111-4111-8111-111111111111', :'owner_id', 'www.kerryhatcher.com'),

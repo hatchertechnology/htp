@@ -8,8 +8,19 @@
 #   scripts/platform/stack.sh test        up, check, check-api when the API is built, down
 #   scripts/platform/stack.sh down    remove the containers and generated keys
 #
+# For test harnesses that start their own stack (a unique HTP_STACK and ports):
+#   stack.sh env                    shell assignments: STACK_URL, STACK_REST, STACK_DB, STACK_STATE, STACK_AUDIENCE
+#   stack.sh api-env                the API's sign-in settings, one KEY=VALUE per line (add BIND_ADDR)
+#   stack.sh web-env                the dashboard's sign-in and data settings (NUXT_PUBLIC_*), same format
+#   stack.sh token user <uuid> | service | person <subject>   mint a token (see token.mjs)
+#   stack.sh person <uuid> <subject>   add that person's account and print their provider token
+#   stack.sh image pg|rest          the pinned image reference
+#   stack.sh free-port              an unused loopback port
+#
 # Environment: HTP_STACK (pod name, default htp-platform), HTP_STACK_PG_PORT
-# (default 54320), HTP_STACK_PORT (gateway, default 54321).
+# (default 54320), HTP_STACK_PORT (gateway, default 54321). Optional:
+# HTP_STACK_DB_RUN_ARGS (extra `podman run` arguments for the database
+# container) and HTP_STACK_PG_ARGS (extra server arguments, e.g. "-c fsync=off").
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 pod="${HTP_STACK:-htp-platform}"
@@ -25,6 +36,9 @@ fn_image="docker.io/denoland/deno:2.9.7"
 # name:port, matching scripts/platform/Caddyfile
 functions="google-sync:9001 bing-sync:9002 form-notifications:9003 form-verify:9004 form-confirm-recipient:9005"
 audience="htp-fixture-audience"
+idp_issuer="https://idp.fixture.test"; idp_role_claim="urn:fixture:project:roles"; idp_role="user"
+read -r -a db_run_args <<<"${HTP_STACK_DB_RUN_ARGS:-}"
+read -r -a pg_args <<<"${HTP_STACK_PG_ARGS:-}"
 
 down() {
   podman pod rm -f "$pod" >/dev/null 2>&1 || true
@@ -37,7 +51,7 @@ up() {
   # Two signers: HTP's own service key, and a stand-in identity provider.
   node "$root/scripts/platform/keys.mjs" "$state" "$audience"
   podman pod create --name "$pod" -p "127.0.0.1:$pg_port:5432" -p "127.0.0.1:$gw_port:8000" >/dev/null
-  podman run -d --pod "$pod" --name "$pod-db" -e POSTGRES_PASSWORD=local-only "$pg_image" >/dev/null
+  podman run -d --pod "$pod" --name "$pod-db" "${db_run_args[@]}" -e POSTGRES_PASSWORD=local-only "$pg_image" "${pg_args[@]}" >/dev/null
   for _ in $(seq 60); do
     podman exec "$pod-db" pg_isready -q -h 127.0.0.1 -U postgres 2>/dev/null && break; sleep 1
   done
@@ -56,7 +70,9 @@ SQL
     -e PGRST_DB_SCHEMAS=public -e PGRST_DB_ANON_ROLE=anon \
     -e PGRST_DB_PRE_CONFIG=platform.pre_config -e PGRST_DB_PRE_REQUEST=auth.pre_request \
     -e PGRST_JWT_ROLE_CLAIM_KEY='$.htp_role' -e PGRST_JWT_AUD="$audience" \
-    -e PGRST_DB_POOL=5 "$rest_image" >/dev/null
+    -e PGRST_DB_POOL=5 \
+    -e PGRST_SERVER_CORS_ALLOWED_ORIGINS="${HTP_STACK_CORS_ORIGINS:-http://127.0.0.1:8788,http://localhost:3001}" \
+    "$rest_image" >/dev/null
   # Each function is the same Deno code Supabase's edge runtime ran, started as
   # a plain process. It reaches the database only through the gateway.
   for entry in $functions; do
@@ -109,6 +125,9 @@ check_api() {
     HTP_IDENTITY_AUDIENCE="$audience" HTP_DATA_URL="http://127.0.0.1:$gw_port" \
     HTP_SERVICE_TOKEN="$(cat "$state/service-token.txt")" \
     SUPABASE_URL="http://127.0.0.1:$gw_port" SUPABASE_PUBLISHABLE_KEY=unused \
+    HTP_IDENTITY_INTROSPECTION_URL="http://127.0.0.1:9/unused" \
+    HTP_IDENTITY_API_CLIENT_ID=unused HTP_IDENTITY_API_CLIENT_SECRET=unused \
+    HTP_SIGNING_KEY_FILE="$state/htp-key.pem" HTP_SIGNING_KID=local-htp \
     MCP_RESOURCE_URL="http://127.0.0.1:$api_port/mcp/secured" \
     "$bin" >"$state/api.log" 2>&1 &
   local api_pid=$! rc=0
@@ -126,11 +145,51 @@ SQL
   return "$rc"
 }
 
+# The API's settings for signing people in against this stack (as check_api uses).
+api_env() {
+  cat <<ENV
+HTP_IDENTITY_ISSUER=$idp_issuer
+HTP_IDENTITY_JWKS_URL=http://127.0.0.1:$gw_port/fixture-idp/keys
+HTP_IDENTITY_ROLE_CLAIM=$idp_role_claim
+HTP_IDENTITY_ROLE=$idp_role
+HTP_IDENTITY_AUDIENCE=$audience
+HTP_DATA_URL=http://127.0.0.1:$gw_port
+HTP_SERVICE_TOKEN=$(cat "$state/service-token.txt")
+SUPABASE_URL=http://127.0.0.1:$gw_port
+SUPABASE_PUBLISHABLE_KEY=unused
+HTP_IDENTITY_INTROSPECTION_URL=http://127.0.0.1:9/unused
+HTP_IDENTITY_API_CLIENT_ID=unused
+HTP_IDENTITY_API_CLIENT_SECRET=unused
+HTP_SIGNING_KID=local-htp
+HTP_SIGNING_KEY_FILE=$state/htp-key.pem
+ENV
+}
+
+# Adds the account (HTP user id + the stand-in provider's subject) and the
+# provider's role requirement, then prints a provider token for that person.
+person() {
+  [[ "${1:-}" =~ ^[0-9a-fA-F-]{36}$ && "${2:-}" =~ ^[0-9]{1,40}$ ]] || { echo "usage: stack.sh person <uuid> <numeric subject>" >&2; return 2; }
+  podman exec -i "$pod-db" psql -U postgres -X -q -v ON_ERROR_STOP=1 >/dev/null <<SQL
+insert into auth.identity_requirements (issuer, role_claim, role) values ('$idp_issuer', '$idp_role_claim', '$idp_role')
+  on conflict (issuer) do update set role_claim = excluded.role_claim, role = excluded.role;
+insert into auth.users (id, issuer, subject) values ('$1', '$idp_issuer', '$2')
+  on conflict (id) do update set issuer = excluded.issuer, subject = excluded.subject;
+SQL
+  node "$root/scripts/platform/token.mjs" "$state" person "$2"
+}
+
 case "${1:-}" in
+  env) printf 'STACK_URL=%q\nSTACK_REST=%q\nSTACK_DB=%q\nSTACK_STATE=%q\nSTACK_AUDIENCE=%q\n' "http://127.0.0.1:$gw_port" "http://127.0.0.1:$gw_port/rest/v1" "$pod-db" "$state" "$audience" ;;
+  api-env) api_env ;;
+  web-env) printf 'NUXT_PUBLIC_IDENTITY_ISSUER=%s\nNUXT_PUBLIC_IDENTITY_CLIENT_ID=local-dashboard\nNUXT_PUBLIC_DATA_URL=%s\n' "$idp_issuer" "http://127.0.0.1:$gw_port" ;;
+  token) shift; node "$root/scripts/platform/token.mjs" "$state" "$@" ;;
+  person) shift; person "$@" ;;
+  image) case "${2:-}" in pg) echo "$pg_image" ;; rest) echo "$rest_image" ;; *) echo "usage: stack.sh image pg|rest" >&2; exit 2 ;; esac ;;
+  free-port) node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})' ;;
   up) up ;;
   down) down ;;
   check) check ;;
   check-api) check_api ;;
   test) up; rc=0; check || rc=$?; if [[ $rc -eq 0 && -x "$root/target/debug/htp-api" ]]; then check_api || rc=$?; fi; down; exit "$rc" ;;
-  *) sed -n '2,12p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,23p' "$0" >&2; exit 2 ;;
 esac

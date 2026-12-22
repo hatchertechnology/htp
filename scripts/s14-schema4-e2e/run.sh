@@ -3,7 +3,8 @@
 #
 #   scripts/s14-schema4-e2e/run.sh <seosmith-checkout> [--out DIR] [--runs N] [--cap-runs N] [--skip-crawl-bounds]
 #
-# Everything is local: a `supabase start` stack (own project id and ports, ALL migrations), the HTP API
+# Everything is local: its own scripts/platform/stack.sh stack (stock PostgreSQL 17 + PostgREST behind the
+# gateway, own pod name and ports, ALL migrations; people sign in with stand-in provider tokens), the HTP API
 # release build with HTP_S14_ADMISSION=true under a 256 MB / 1 CPU cgroup scope, and a SEOsmith `serve`
 # built with --features local-e2e. Nothing here touches a hosted database. The only outside traffic is the
 # tiny and the Q2-bound public crawls of https://www.kerryhatcher.com/ (owner decision (a)).
@@ -22,8 +23,10 @@ mkdir -p "$out"; out="$(cd "$out" && pwd)"
 WORK="$(mktemp -d /var/tmp/s4x-e2e.XXXXXX)"
 HTP_T="${HTP_TARGET_DIR:-/var/tmp/s4x-target-htp}"
 SEO_T="${SEO_TARGET_DIR:-/var/tmp/s4x-target-seo}"
-PROJECT=s4x-e2e; DB="supabase_db_$PROJECT"
-API_PORT=3917; SEO_PORT=8917; SB_API=55321
+STACKSH="$root/scripts/platform/stack.sh"
+export HTP_STACK="s4x-e2e-$$" HTP_STACK_PG_PORT="$("$STACKSH" free-port)" HTP_STACK_PORT="$("$STACKSH" free-port)"
+DB="$HTP_STACK-db"
+API_PORT=3917; SEO_PORT=8917; SB_API="$HTP_STACK_PORT" # SB: the data gateway (/rest/v1)
 API="http://127.0.0.1:$API_PORT"; SEOURL="http://127.0.0.1:$SEO_PORT"; SB="http://127.0.0.1:$SB_API"
 INGEST="$API/integrations/seosmith/policy-audits"; LEGACY="$API/integrations/seosmith/audits"
 FIX="$seo/fixtures/contracts"; S4FIX="$FIX/s14-schema4-v1"
@@ -53,7 +56,7 @@ cleanup() {
   local rc=$?; trap - EXIT
   for p in "${pids[@]:-}"; do [[ -n "$p" ]] && kill "$p" 2>/dev/null; done
   systemctl --user stop "$APISCOPE.scope" >/dev/null 2>&1 || true
-  ( cd "$WORK/sb" 2>/dev/null && supabase stop --no-backup >/dev/null 2>&1 ) || true
+  "$STACKSH" down >/dev/null 2>&1 || true
   [[ -n "${KEEP:-}" ]] || rm -rf "$WORK"
   exit "$rc"
 }
@@ -87,35 +90,11 @@ APIBIN="$HTP_T/release/htp-api"; SEOBIN="$SEO_T/debug/seosmith"; DELIVER="$SEO_T
 ADMIT="$HTP_T/release/examples/admit"; RCHECK="$HTP_T/release/examples/resource_check"
 
 # ---------------------------------------------------------------------------------------------------
-echo "== step 1: supabase start with all migrations"
-mkdir -p "$WORK/sb/supabase"; ln -sfn "$root/supabase/migrations" "$WORK/sb/supabase/migrations"
-cat >"$WORK/sb/supabase/config.toml" <<EOF
-project_id = "$PROJECT"
-[api]
-port = $SB_API
-[db]
-port = 55322
-shadow_port = 55320
-major_version = 17
-[studio]
-enabled = false
-[inbucket]
-enabled = false
-[realtime]
-enabled = false
-[storage]
-enabled = false
-[analytics]
-enabled = false
-[edge_runtime]
-enabled = false
-[auth]
-site_url = "http://127.0.0.1:$API_PORT"
-EOF
-( cd "$WORK/sb" && supabase stop --no-backup >/dev/null 2>&1; supabase start -x studio,imgproxy,vector,logflare,edge-runtime,realtime,storage-api,mailpit,postgres-meta,supavisor >"$WORK/sbstart.log" 2>&1 ) \
-  || { tail -20 "$WORK/sbstart.log"; rec FAIL 1 "supabase start" "failed"; }
-eval "$(cd "$WORK/sb" && supabase status -o env 2>/dev/null | grep -E '^(ANON_KEY|SERVICE_ROLE_KEY|PUBLISHABLE_KEY)=')"
-nmig="$(ls "$root/supabase/migrations"/*.sql | wc -l)"; applied="$(q 'select count(*) from supabase_migrations.schema_migrations')"
+echo "== step 1: platform stack with all migrations"
+"$STACKSH" up >"$WORK/sbstart.log" 2>&1 || { tail -20 "$WORK/sbstart.log"; rec FAIL 1 "platform stack up" "failed"; }
+SERVICE_ROLE_KEY="$("$STACKSH" token service 86400)"; PUBLISHABLE_KEY=unused
+API_ENV="$("$STACKSH" api-env)" # the API's sign-in settings (identity mode); word-split on purpose below
+nmig="$(ls "$root/supabase/migrations"/*.sql | wc -l)"; applied="$(q 'select count(*) from platform.migrations')"
 [[ "$nmig" == "$applied" ]] || rec FAIL 1 "all migrations applied" "files=$nmig applied=$applied"
 [[ "$(q "select count(*) from public.seosmith_s14_validators where enabled and revision='s14-wire-1/full-population-1/evidence-v1'")" == 1 ]] \
   || rec FAIL 1 "validator seeded" "no enabled validator row"
@@ -126,14 +105,14 @@ rec PASS 1 "stack up, all migrations" "$applied/$nmig migrations applied (lexica
 # --- users, websites, bindings ----------------------------------------------------------------------
 declare -A SITE_ID SITE_TOKEN SITE_JWT SITE_FQDN
 mksite() { # mksite <name> <fqdn> <website-uuid>
-  local name="$1" fqdn="$2" wid="$3" email="$1@e2e.test" pw="pw-$1-e2e-0000000000" uid tok sha
-  uid="$(curl -s "$SB/auth/v1/admin/users" -H "apikey: $SERVICE_ROLE_KEY" -H "authorization: Bearer $SERVICE_ROLE_KEY" -H 'content-type: application/json' \
-        -d "{\"email\":\"$email\",\"password\":\"$pw\",\"email_confirm\":true}" | jq -r .id)"
-  [[ "$uid" =~ ^[0-9a-f-]{36}$ ]] || rec FAIL 1 "create user $name" "$uid"
+  local name="$1" fqdn="$2" wid="$3" uid tok sha subject
+  # An HTP account for a person the stand-in identity provider knows by a numeric subject.
+  uid="$(uuid)"; subject="40496$(date +%s%N)"
+  "$STACKSH" person "$uid" "$subject" >/dev/null || rec FAIL 1 "create user $name" "$uid"
   tok="tok-$name-0000000000000000000000000000"; sha="$(printf '%s' "$tok" | sha256sum | cut -d' ' -f1)"
   q "insert into public.websites(id,owner_id,fqdn) values ('$wid','$uid','$fqdn'); insert into public.seosmith_bindings(website_id,token_sha256) values ('$wid','$sha');" >/dev/null
   SITE_ID[$name]="$wid"; SITE_TOKEN[$name]="$tok"; SITE_FQDN[$name]="$fqdn"
-  SITE_JWT[$name]="$(curl -s "$SB/auth/v1/token?grant_type=password" -H "apikey: $ANON_KEY" -H 'content-type: application/json' -d "{\"email\":\"$email\",\"password\":\"$pw\"}" | jq -r .access_token)"
+  SITE_JWT[$name]="$("$STACKSH" token person "$subject" 86400)"
   [[ "${SITE_JWT[$name]}" == ey* ]] || rec FAIL 1 "sign in $name" "no token"
 }
 mksite kh www.kerryhatcher.com 11111111-1111-4111-8111-111111111111   # real crawl site
@@ -149,7 +128,7 @@ get() { # get <name> <path>  (owner JWT)
 # ---------------------------------------------------------------------------------------------------
 echo "== step 2: HTP API (release, HTP_S14_ADMISSION=true) in a 256 MB / 1 CPU cgroup scope"
 systemd-run --user --scope --quiet --unit="$APISCOPE" -p MemoryMax=256M -p MemorySwapMax=0 -p CPUQuota=100% \
-  env BIND_ADDR="127.0.0.1:$API_PORT" SUPABASE_URL="$SB" SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+  env $API_ENV BIND_ADDR="127.0.0.1:$API_PORT" SUPABASE_URL="$SB" SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
       TMPDIR=/var/tmp HTP_S14_ADMISSION=true HTP_ROLLOUT_LIFECYCLE=true HTP_ROLLOUT_REMEDIATION=true \
       "$APIBIN" >"$WORK/api.log" 2>&1 &
 pids+=($!)
@@ -161,7 +140,7 @@ echo "$caps" | jq -e '.schema_versions | index(4)' >/dev/null || rec FAIL 2 "cap
 rec PASS 2 "HTP API up" "pid $(apipid) under MemoryMax=256M CPUQuota=100%; capabilities $(echo "$caps" | jq -c .schema_versions)"
 
 # Gate check: with the gate off (separate throwaway instance on another port) the route answers 503.
-BIND_ADDR=127.0.0.1:3918 SUPABASE_URL="$SB" SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" "$APIBIN" >/dev/null 2>&1 & gp=$!
+env $API_ENV BIND_ADDR=127.0.0.1:3918 SUPABASE_URL="$SB" SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" "$APIBIN" >/dev/null 2>&1 & gp=$!
 wait_for 20 curl -sf http://127.0.0.1:3918/integrations/seosmith/capabilities
 gcode="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3918/integrations/seosmith/policy-audits -H "authorization: Bearer ${SITE_TOKEN[kh]}" -H 'content-type: application/json' -d '{}')"
 kill $gp 2>/dev/null
@@ -481,13 +460,13 @@ x_env="$(jq -r .body_bytes <<<"$(node "$here/send.mjs" "http://127.0.0.1:1/none"
   || rec FAIL 12w "worst-case envelope shape" "report=$CAP_BYTES wc_envelope=$wc_env x_envelope=$x_env"
 jq -e '.schema_version==4' "$WCF" >/dev/null || rec FAIL 12w "worst-case report is schema 4" "$(jq .schema_version "$WCF")"
 
-# A second API instance in its own 256 MB / 1 CPU scope (clean memory.peak). Its Supabase traffic goes through the counting forwarder.
+# A second API instance in its own 256 MB / 1 CPU scope (clean memory.peak). Its data-API traffic goes through the counting forwarder.
 cgof() { echo "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/app.slice/$1.scope"; }
 CMLOG="$WORK/commit-proxy.log"; : >"$CMLOG"
 node "$here/proxy.mjs" --listen 55391 --to "127.0.0.1:$SB_API" --log "$CMLOG" 2>"$WORK/proxy2.err" & pids+=($!)
 WCSCOPE=s4x-apiwc; WCPORT=3919
 systemd-run --user --scope --quiet --unit="$WCSCOPE" -p MemoryMax=256M -p MemorySwapMax=0 -p CPUQuota=100% \
-  env BIND_ADDR="127.0.0.1:$WCPORT" SUPABASE_URL="http://127.0.0.1:55391" SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+  env $API_ENV BIND_ADDR="127.0.0.1:$WCPORT" SUPABASE_URL="http://127.0.0.1:55391" SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
       TMPDIR=/var/tmp HTP_S14_ADMISSION=true HTP_ROLLOUT_LIFECYCLE=true HTP_ROLLOUT_REMEDIATION=true "$APIBIN" >"$WORK/apiwc.log" 2>&1 &
 pids+=($!)
 wait_for 30 curl -sf "http://127.0.0.1:$WCPORT/integrations/seosmith/capabilities" || { cat "$WORK/apiwc.log"; rec FAIL 12w "second API instance up" "no capabilities"; }
@@ -495,7 +474,7 @@ WCINGEST="http://127.0.0.1:$WCPORT/integrations/seosmith/policy-audits"
 wcpid="$(head -1 "$(cgof $WCSCOPE)/cgroup.procs")"
 wc_rss0="$(grep VmHWM /proc/$wcpid/status | awk '{print $2}')"
 cmlines() { wc -l <"$CMLOG"; }
-# (a) unthrottled: five worst-case deliveries; body size and time of the API->Supabase commit come from the forwarder log
+# (a) unthrottled: five worst-case deliveries; body size and time of the API->data-API commit come from the forwarder log
 : >"$WORK/wc.times"; wc_bad=0
 for i in $(seq 1 5); do
   id="$(uuid)"; node "$here/prep.mjs" "$WCF" "$WORK/wc-$i.json" --request "$id"
@@ -506,7 +485,7 @@ for i in $(seq 1 5); do
   rm -f "$WORK/wc-$i.json"
 done
 w_rt="$(cut -d' ' -f1 "$WORK/wc.times" | sort -n | tail -1)"; w_cb="$(cut -d' ' -f2 "$WORK/wc.times" | sort -n | tail -1)"; w_cmin="$(cut -d' ' -f2 "$WORK/wc.times" | sort -n | head -1)"; w_ct="$(cut -d' ' -f3 "$WORK/wc.times" | sort -n | tail -1)"
-rec INFO 12x "worst-case commit path (5 runs, unthrottled)" "client round trip max ${w_rt} ms; API->Supabase commit request body ${w_cmin}..${w_cb} B (envelope $wc_env B, report $CAP_BYTES B); the commit call (upload + RPC) took max ${w_ct} ms through the forwarder; HTTP status of every commit: $(cut -d' ' -f4 "$WORK/wc.times" | sort -u | tr '\n' ' ')"
+rec INFO 12x "worst-case commit path (5 runs, unthrottled)" "client round trip max ${w_rt} ms; API->data-API commit request body ${w_cmin}..${w_cb} B (envelope $wc_env B, report $CAP_BYTES B); the commit call (upload + RPC) took max ${w_ct} ms through the forwarder; HTTP status of every commit: $(cut -d' ' -f4 "$WORK/wc.times" | sort -u | tr '\n' ' ')"
 (( w_rt < 25000 )) && [[ "$(cut -d' ' -f4 "$WORK/wc.times" | sort -u)" == 200 ]] && (( w_cb > CAP_BYTES * 18 / 10 && w_cb < CAP_BYTES * 2 + 8192 )) \
   && rec PASS 12y "worst-case exact-cap: 5/5 admitted, commit body ${w_cb} B (about 1.9x the report), round trip max ${w_rt} ms inside the 25 s outer timeout" "commit call max ${w_ct} ms" \
   || rec FAIL 12y "worst-case exact-cap runs" "rt=$w_rt commit_body=$w_cb statuses=$(cut -d' ' -f4 "$WORK/wc.times" | sort -u | tr '\n' ' ')"

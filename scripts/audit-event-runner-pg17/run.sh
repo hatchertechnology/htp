@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# WP4 audit-event runner on real PG17 (supabase/postgres image, no network, always removed):
+# WP4 audit-event runner on real PG17 (the stock postgres image pinned in scripts/platform/stack.sh,
+# platform baseline applied first; no network, always removed):
 # production-order migrations, real multi-session concurrency, snapshot-lock blocking/release,
-# lock_timeout retry, and a real pg_cron tick. Needs only podman and the image; no H1 checkout.
+# lock_timeout retry, and a pg_cron tick when the image has pg_cron (PG_CRON=1 with a PG_IMAGE that
+# ships it; the stock image does not, and that step is then reported as skipped). Needs only podman
+# and the image; no H1 checkout.
 #   scripts/audit-event-runner-pg17/run.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 root="$PWD"
 MIG_DIR="${S14_MIGRATIONS_DIR:-$root/supabase/migrations}"
-PG_IMAGE="${PG_IMAGE:-public.ecr.aws/supabase/postgres:17.11.0.004}"
+PG_IMAGE="${PG_IMAGE:-$("$root/scripts/platform/stack.sh" image pg)}"
+cron_args=(); [[ "${PG_CRON:-}" != 1 ]] || cron_args=(-c shared_preload_libraries=pg_cron -c cron.database_name=postgres)
 FIRST_NEW="20261211000000"
 PENDING=(20261202000000_seosmith_remediation.sql 20261203000000_audit_event_queue.sql 20261203000001_audit_operational_hooks.sql 20261204000000_search_bounded_dataset.sql 20261205000000_comparison_pilot_scope.sql)
 pg="audit-runner-pg17-$$"
@@ -27,14 +31,16 @@ done
 seq=("${base[@]}" "${pend[@]}" "${new[@]}")
 echo "== production order: ${#seq[@]} migrations (head $(git rev-parse --short HEAD))"
 
-podman run --pull=never -d --name "$pg" --network none -e POSTGRES_PASSWORD=fixture-only "$PG_IMAGE" postgres -D /var/lib/postgresql/data -c shared_preload_libraries=pg_cron -c cron.database_name=postgres >/dev/null
+podman run --pull=never -d --name "$pg" --network none -e POSTGRES_PASSWORD=fixture-only "$PG_IMAGE" postgres "${cron_args[@]}" >/dev/null
 ok=false
 for _ in $(seq 1 120); do podman logs "$pg" 2>&1 | grep -q 'PostgreSQL init process complete' && { ok=true; break; }; sleep 1; done
 [[ "$ok" == true ]] || { podman logs "$pg" >&2; exit 1; }
-for _ in $(seq 1 60); do podman exec "$pg" psql -U supabase_admin -d postgres -tAc 'select 1' >/dev/null 2>&1 && break; sleep 1; done
-adm() { podman exec -i "$pg" psql -U supabase_admin -d postgres -X -q -tA -v ON_ERROR_STOP=1 "$@"; }
+for _ in $(seq 1 60); do podman exec "$pg" psql -U postgres -d postgres -tAc 'select 1' >/dev/null 2>&1 && break; sleep 1; done
+adm() { podman exec -i "$pg" psql -U postgres -d postgres -X -q -tA -v ON_ERROR_STOP=1 "$@"; }
 mig() { podman exec -i "$pg" psql -U postgres -d postgres -X -q -v ON_ERROR_STOP=1; }
 svc() { adm -c "set role service_role" -c "$1"; } # one statement as service_role (call must be last)
+adm >/dev/null <"$root/supabase/platform/baseline.sql"
+# SQL-level claims shim, as before: the checks set request.jwt.claims directly.
 adm >/dev/null <<'SQL'
 create or replace function auth.jwt() returns jsonb language sql stable as $$select coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb$$;
 create or replace function auth.uid() returns uuid language sql stable as $$select (auth.jwt()->>'sub')::uuid$$;
@@ -49,7 +55,7 @@ adm >/dev/null <<'SQL'
 do $$ declare t record; begin
   for t in select tgname from pg_trigger where tgrelid='public.seosmith_audits'::regclass and not tgisinternal and tgname<>'audit_enqueue_receipt' loop
     execute format('alter table public.seosmith_audits disable trigger %I', t.tgname); end loop; end $$;
-insert into auth.users(id) values ('00000000-0000-4000-8000-0000000000aa') on conflict do nothing;
+insert into auth.users(id,issuer,subject) values ('00000000-0000-4000-8000-0000000000aa','htp-fixture','00000000-0000-4000-8000-0000000000aa') on conflict do nothing;
 create schema t; grant usage on schema t to service_role;
 create table t.runs(pid int, delivery_id uuid); grant all on t.runs to service_role;
 create function t.log_run() returns trigger language plpgsql security definer as $$begin insert into t.runs values(pg_backend_pid(),new.delivery_id); return new; end$$;
@@ -139,6 +145,14 @@ adm -c "set role service_role" -c "call public.audit_event_run(5)" >/dev/null ||
 [[ "$(q "select state from public.audit_event_jobs where delivery_id='00000001-0000-4000-8000-000021000003'")" == processed ]] || fail "retry did not process"
 [[ "$(q "select count(*) from public.audit_events")" == 1 ]] || fail "expected the retried job to emit its event"
 
+if [[ "$(q "select count(*) from pg_available_extensions where name='pg_cron'")" == 0 || "${PG_CRON:-}" != 1 ]]; then
+  # No faked result: the stock image has no pg_cron, and the platform scheduler
+  # (supabase/functions/_platform/scheduler.ts) does not call audit_event_run, so
+  # there is no scheduled path for this procedure to exercise on the stock stack.
+  echo "SKIPPED: pg_cron tick (supabase/cron/audit-events.sql and its unschedule rollback) - pg_cron is not in $PG_IMAGE; rerun with PG_CRON=1 and a PG_IMAGE that ships pg_cron to cover it"
+  echo "AUDIT-EVENT-RUNNER-PG17: PASS (concurrency, snapshot lock, lock_timeout; pg_cron tick SKIPPED)"
+  exit 0
+fi
 echo "== a real pg_cron tick runs the procedure"
 reset_queue
 q "update public.audit_event_config set enqueue_enabled=true" >/dev/null

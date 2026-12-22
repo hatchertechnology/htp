@@ -3,13 +3,15 @@
 set -euo pipefail
 ROOT=$(git rev-parse --show-toplevel)
 NAME="htp-lifecycle-bench-$$"
-IMAGE=${LIFECYCLE_PG_IMAGE:-public.ecr.aws/supabase/postgres:17.11.0.004}
+IMAGE=${LIFECYCLE_PG_IMAGE:-$("$ROOT/scripts/platform/stack.sh" image pg)}
 trap 'podman rm -f "$NAME" >/dev/null 2>&1 || true' EXIT
 podman run -d --rm --name "$NAME" --memory 4g --shm-size 512m --tmpfs /var/lib/postgresql/data:rw,size=3g -e POSTGRES_PASSWORD=dryrun "$IMAGE" >/dev/null
-psql_container() { podman exec -i -e PGPASSWORD=dryrun "$NAME" psql -v ON_ERROR_STOP=1 -q -U supabase_admin -h 127.0.0.1 -d postgres "$@"; }
+psql_container() { podman exec -i -e PGPASSWORD=dryrun "$NAME" psql -v ON_ERROR_STOP=1 -q -U postgres -h 127.0.0.1 -d postgres "$@"; }
 ready=false
 for _ in $(seq 1 60); do if psql_container -Atc 'select 1' >/dev/null 2>&1; then ready=true; break; fi; sleep 1; done
 $ready || { echo 'PostgreSQL did not start' >&2; exit 1; }
+# Roles and the auth schema, as on the platform; then the SQL-level claim shim.
+psql_container -f - < "$ROOT/supabase/platform/baseline.sql"
 psql_container <<'SQL'
 create or replace function auth.jwt() returns jsonb language sql stable as $$select coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb$$;
 create or replace function auth.uid() returns uuid language sql stable as $$select (auth.jwt()->>'sub')::uuid$$;

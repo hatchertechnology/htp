@@ -16,7 +16,9 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'supabase/migrations/20261122000400_forms_notifications.sql'
-IMAGE = os.environ.get('FORMS_TEST_POSTGRES_IMAGE', 'public.ecr.aws/supabase/postgres:17.11.0.004')
+# Default: the stock PostgreSQL image pinned in scripts/platform/stack.sh.
+IMAGE = os.environ.get('FORMS_TEST_POSTGRES_IMAGE') or subprocess.check_output(
+    [str(ROOT / 'scripts/platform/stack.sh'), 'image', 'pg'], text=True).strip()
 # Pin the entire migration, not copied/reimplemented claimant logic.
 SOURCE_SHA256 = '10cd5137acadf4940c55ff0a5a872170455cc035177696a1058861bbdd9fa51c'
 NAME = 'forms-claim-fixture-' + uuid.uuid4().hex[:12]

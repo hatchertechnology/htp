@@ -9,7 +9,7 @@
 //   model latency, loss or TCP slow start (tc/netem needs root, which this host does not give us).
 // * Each request appends one JSON line to --log: method, path, request body bytes, the time from the
 //   first to the last body byte reaching the target (up_ms), the target's status, total ms.
-//   This is how the API -> Supabase commit body size is measured (path /rest/v1/rpc/commit_seosmith_audit_v4).
+//   This is how the API -> data-API commit body size is measured (path /rest/v1/rpc/commit_seosmith_audit_v4).
 import http from 'node:http';
 import { appendFileSync } from 'node:fs';
 
