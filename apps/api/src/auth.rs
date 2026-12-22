@@ -31,8 +31,6 @@ use sha2::{Digest, Sha256};
 use tokio::{sync::Mutex, time::Instant};
 use uuid::Uuid;
 
-/// The Supabase project used by this application.
-pub const SUPABASE_URL: &str = "https://supabase.hatchtech.dev";
 const CACHE_TTL: Duration = Duration::from_secs(300);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -107,8 +105,8 @@ impl SupabaseAuth {
     pub(crate) fn authorization_server(&self) -> &str {
         &self.issuer
     }
-    /// Create a verifier for a trusted Supabase project URL.
-    /// Only configure URLs controlled by the operator, never by a request.
+    /// A verifier for test fixtures: tokens issued at `<url>/auth/v1` whose
+    /// subject is already the HTP user id. The server never selects it.
     #[must_use]
     pub fn new(project_url: &str) -> Self {
         let issuer = format!("{}/auth/v1", project_url.trim_end_matches('/'));
@@ -193,7 +191,8 @@ impl SupabaseAuth {
         Ok(self)
     }
 
-    /// The identity provider when `HTP_IDENTITY_ISSUER` is set, otherwise Supabase Auth.
+    /// The identity provider named by `HTP_IDENTITY_ISSUER`. Without it, the
+    /// fixture verifier used by tests; the server binary refuses to start.
     ///
     /// # Panics
     /// Panics at startup when the identity provider is selected but one of
@@ -205,8 +204,10 @@ impl SupabaseAuth {
     #[must_use]
     pub fn from_env() -> Self {
         let Ok(issuer) = std::env::var("HTP_IDENTITY_ISSUER") else {
+            // Test fixtures only. The server refuses to start without the
+            // identity provider settings (see `main`), and no host is assumed.
             let project_url =
-                std::env::var("SUPABASE_URL").unwrap_or_else(|_| SUPABASE_URL.to_owned());
+                std::env::var("SUPABASE_URL").unwrap_or_else(|_| "http://127.0.0.1:1".to_owned());
             return Self::new(&project_url);
         };
         let required = |name: &str| {

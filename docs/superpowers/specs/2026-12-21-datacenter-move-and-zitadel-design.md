@@ -350,10 +350,15 @@ an agent connecting through dynamic registration, and delivery of an
 invitation email. The provider serves OpenID discovery only, not
 `/.well-known/oauth-authorization-server`.
 
-**Left open.** Deleting the Fly app and the old stack (after the fallback
-period and after the scanner's address change, seosmith#69, is live).
-Converting the API's test fixtures off the earlier sign-in mode so that mode
-can be deleted. Form notification delivery is not configured, as before the
+The scanner's address change (seosmith#69) is merged and live on Thor: it
+posts to `htp-api.hatchtech.dev`, so nothing uses the Fly host any more. The
+API server refuses to start without the identity settings; the earlier
+sign-in mode remains only as a verifier that the API's own test fixtures
+construct.
+
+**Left open.** Deleting the Fly app and the old stack after the fallback
+period. Converting the API's test fixtures off the earlier verifier so it can
+be deleted. Form notification delivery is not configured, as before the
 move.
 
 ## Risks

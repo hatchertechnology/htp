@@ -6,16 +6,19 @@ demo and does not expose website data.
 
 OAuth discovery is served at
 `https://htp-api.hatchtech.dev/.well-known/oauth-protected-resource/mcp/secured`.
-The authorization server is `https://supabase.hatchtech.dev/auth/v1`.
-HTP supports dynamic public-client registration and authorization codes with S256
-PKCE. The host owns token storage and refresh. Request `openid offline_access`.
-The approval UI is `https://htp.hatchtech.dev/oauth/consent`; open it through the
-host's authorization request, not by inventing an authorization ID.
+The authorization server is the identity provider `https://id.hatchtech.dev`
+(OpenID Connect). It supports dynamic public-client registration and
+authorization codes with S256 PKCE. The host owns token storage and refresh.
+Request the scopes the discovery document lists; one of them puts HTP in the
+token's audience. The user signs in on the provider's own page; HTP has no
+approval page.
 
-Users review and revoke grants at `https://htp.hatchtech.dev/connections` under
-Authorized apps. Revocation blocks renewal; an access token may remain usable
-until expiration. OAuth tokens inherit the account's existing permissions; identity
-scopes do not make database access read-only. Ownership checks remain in effect.
+Accounts are by invitation, and access needs the HTP role an administrator
+grants. A valid sign-in without that role answers 403: tell the user to ask
+their HTP administrator, do not retry. HTP has no list of authorized apps; to
+end an agent's access, sign out in the host. Tokens inherit the account's
+existing permissions; identity scopes do not make database access read-only.
+Ownership checks remain in effect.
 
 | Tool | Inputs and behavior |
 | --- | --- |
@@ -51,7 +54,7 @@ Account management tools are documented in the
 [website management skill](../../website-management/SKILL.md). They support
 website CRUD, GA4 and Business Profile bindings, background report registration,
 and Seosmith audit history, detail and import, using the same validation and
-ownership checks as HTP's REST API. OAuth consent remains interactive.
+ownership checks as HTP's REST API. Sign-in remains interactive.
 
 
 ## Full technical audit detail (export-v1; activation gated)
