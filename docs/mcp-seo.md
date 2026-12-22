@@ -182,7 +182,7 @@ ambiguous authorization IDs and unsafe redirect schemes.
 ## ChatGPT plugin connection correction
 
 HTP plugin v1.0.1 binds its research and repository skills to the managed
-**HTP connection** App (`asdk_app_6ae552b518e881919bea11aaa5a358cb`).
+**HTP connection** App (`asdk_app_6b2a262893d88191a4cdc569fed34891`).
 The original v1.0.0 package contained a remote MCP configuration but did not
 provision that ChatGPT connection, so skills could load without tools. A Codex
 CLI login authenticates a different desktop connection. Complete the ChatGPT

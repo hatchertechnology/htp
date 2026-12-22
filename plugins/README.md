@@ -16,11 +16,16 @@ creator, Kerry Hatcher; the local manifest follows that saved identity.
 
 ## Use
 
-HTP now binds to the managed **HTP connection** App:
+HTP binds to the managed **HTP data connection** App, created on 2026-12-22
+for the API's current address (`https://htp-api.hatchtech.dev/mcp/secured`).
+The earlier **HTP connection** App pointed at the retired Fly host, and an
+App's address cannot be edited. The saved plugin release still names the old
+App until the next release through Plugin Creator.
 
-- App ID: `asdk_app_6ae552b518e881919bea11aaa5a358cb`
-- Connection plugin: `plugin_asdk_app_6ae552b518e881919bea11aaa5a358cb`
-- [Connection settings](https://chatgpt.com/plugins/plugin_asdk_app_6ae552b518e881919bea11aaa5a358cb)
+
+- App ID: `asdk_app_6b2a262893d88191a4cdc569fed34891`
+- Connection plugin: `plugin_asdk_app_6b2a262893d88191a4cdc569fed34891`
+- [Connection settings](https://chatgpt.com/plugins/plugin_asdk_app_6b2a262893d88191a4cdc569fed34891)
 - Existing HTP skill plugin identity is unchanged.
 
 Complete **Connect HTP connection** in ChatGPT, then approve access on HTP.
