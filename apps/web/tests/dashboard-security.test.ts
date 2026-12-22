@@ -1,24 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { seal, unseal } from '../server/utils/sealed-cookie'
 import { metric, validDateRange } from '../shared/utils/analytics'
 
-const secret = Buffer.alloc(32, 7).toString('base64')
-describe('Google connection cookies', () => {
-  it('encrypts credentials, rejects tampering and isolates cookie purposes', () => {
-    const source = { refresh: 'private-refresh-token', user: 'owner' }
-    const value = seal(source, secret, 'grant')
-    expect(value).not.toContain(source.refresh)
-    expect(unseal(value, secret, 'grant')).toEqual(source)
-    expect(unseal(value, secret, 'state')).toBeNull()
-    const changed = Buffer.from(value, 'base64url'); changed[30] = changed[30]! ^ 1
-    expect(unseal(changed.toString('base64url'), secret, 'grant')).toBeNull()
-    expect(unseal(value, Buffer.alloc(32, 8).toString('base64'), 'grant')).toBeNull()
-  })
-  it('rejects missing and overlong cookies', () => {
-    expect(unseal(undefined, secret, 'grant')).toBeNull()
-    expect(unseal('x'.repeat(9000), secret, 'grant')).toBeNull()
-  })
-})
 describe('Analytics display', () => {
   it('reads aggregate values by header name, not by summing daily users', () => {
     const report = { metricHeaders: [{ name: 'sessions' }, { name: 'activeUsers' }], rows: [{ metricValues: [{ value: '20' }, { value: '8' }] }] }

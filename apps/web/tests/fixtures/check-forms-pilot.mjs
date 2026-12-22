@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
-const browser=await chromium.launch({headless:true})
+import { launchOptions } from './identity-session.mjs'
+const browser=await chromium.launch(launchOptions())
 const base=process.env.BING_FIXTURE_BASE_URL ?? 'http://127.0.0.1:4177'
 const url=query=>new URL('/tests/fixtures/forms.html'+query,base).href
 const unavailable="Forms aren't enabled for www.example.com. The Forms pilot is limited to approved websites."

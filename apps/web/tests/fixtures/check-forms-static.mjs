@@ -1,7 +1,8 @@
 // Static pilot mode: eligible inbox reads go through the owner API, not browser table queries.
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
-const browser = await chromium.launch({ headless: true })
+import { launchOptions } from './identity-session.mjs'
+const browser = await chromium.launch(launchOptions())
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
   const errors = []

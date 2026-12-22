@@ -1,4 +1,4 @@
-// Static deep-link smoke test for the opt-in static dashboard artifact.
+// Static deep-link smoke test for the static dashboard artifact.
 // Serves .output/public through a local `wrangler dev` (workerd, no deploy,
 // no account, no route) and checks SPA deep links, assets and headers.
 // Run `npm run build:static` first.
@@ -66,8 +66,8 @@ try {
     check(`deep link ${path}`, res.status === 200 && /text\/html/.test(res.headers.get('content-type') || '') && html.includes('__nuxt'), `status ${res.status} final ${new URL(res.url).pathname}`)
   }
 
-  // Auth callbacks are Nitro server routes in the Fly build. The static artifact
-  // only serves the SPA shell here; the real exchange is an integration gate.
+  // Provider authorization starts and returns on the API host. The static
+  // artifact only serves the SPA shell here; the exchange is an integration gate.
   const cb = await get('/auth/google/callback?code=synthetic&state=synthetic')
   check('auth callback path serves SPA shell (exchange is an integration gate)', cb.status === 200, `status ${cb.status}`)
 

@@ -5,6 +5,7 @@ import { auditMetricLabels, safeAuditUrl, canCompareRuns, evidenceSchema, sameEv
 import { findingPresentation, reportExport, technicalSeverityOrder } from '#shared/utils/saved-semantics'
 import type { AuditDetail, AuditPage } from '../../shared/types/seosmith'
 import { lifecycleHistory } from '#shared/utils/seosmith-lifecycle'
+import { resolveSeosmithReadPath } from '#shared/utils/seosmith-client'
 import type { LifecycleComparison } from '#shared/utils/seosmith-lifecycle'
 import { indexedTransitions, type IndexedHistoryRow } from '#shared/utils/seosmith-indexed-history'
 import { urlHistoryDeltas, type UrlHistoryRow } from '#shared/utils/seosmith-url-history'
@@ -12,6 +13,9 @@ const ws = useWorkspace()
 function zone() { return zoneLabel() }
 const indexedHistoryEnabled = useRuntimeConfig().public.rolloutLifecycle === true
 const remediationEnabled = useRuntimeConfig().public.rolloutRemediation === true
+// A saved report is read from the API's origin; the dashboard's own origin has no API routes.
+const readOrigin = { staticDashboard: useRuntimeConfig().public.staticDashboard === true, apiBaseUrl: useRuntimeConfig().public.apiBaseUrl }
+const auditPath = (run: string) => resolveSeosmithReadPath(`/api/websites/${ws.selectedId.value}/seo/audits/${run}`, readOrigin.staticDashboard, readOrigin.apiBaseUrl)
 const { runs, selected, busy, detailBusy, importing, error, notice, cursor, load, select, importFile } = useSeosmith()
 const urlPage = ref(1), urlSearch = ref(''), urlStatus = ref('all')
 const metric = ref<AuditMetric>('findings'), severity = ref('all'), rule = ref('all'), search = ref(''), page = ref(1)
@@ -69,14 +73,14 @@ async function compareRuns() {
   const current = selected.value, older = previous.value, gen = ++comparisonGeneration
   comparisonBusy.value = true; comparisonError.value = ''
   try {
-    const detail = await ws.request<AuditDetail>(`/api/websites/${ws.selectedId.value}/seo/audits/${older.delivery_id}`)
+    const detail = await ws.request<AuditDetail>(auditPath(older.delivery_id))
     const selectedIndex = runs.value.findIndex(r => r.delivery_id === current.delivery_id)
     const earlier = evidenceSchema(current.summary.schema_version) ? runs.value.slice(selectedIndex + 1, selectedIndex + 10) : []
     const history: AuditDetail[] = []
     // Stop at the first incompatible report; do not bridge gaps in comparable history.
     for (const run of earlier) {
       if (!sameEvidenceScope(run, current)) break
-      history.unshift(run.delivery_id === older.delivery_id ? detail : await ws.request<AuditDetail>(`/api/websites/${ws.selectedId.value}/seo/audits/${run.delivery_id}`))
+      history.unshift(run.delivery_id === older.delivery_id ? detail : await ws.request<AuditDetail>(auditPath(run.delivery_id)))
     }
     if (gen === comparisonGeneration) {
       const historyComplete = !cursor.value && history.length === runs.value.length - selectedIndex - 1

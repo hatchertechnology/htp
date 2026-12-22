@@ -248,8 +248,8 @@
     {
       "name": "Sign-in panel",
       "kind": "card",
-      "description": "The only sign-in surface: one centered 400px white ruled panel on the public ivory canvas with the sign-up toggle and an Authentication by Supabase footnote.",
-      "html": "<section class=\"ds-signin\"><h1>Sign in to Hatch</h1><form><label>Email<input type=\"email\"></label><label>Password<input type=\"password\"></label><button type=\"submit\">Sign in</button></form><p class=\"ds-signin-foot\">Authentication by Supabase</p></section>",
+      "description": "The only sign-in surface: one centered 400px white ruled panel on the public ivory canvas with a lede, one Sign in action that leaves for the identity provider, and a footnote naming where sign-in happens.",
+      "html": "<section class=\"ds-signin\"><h1>Sign in to Hatch</h1><p>Review your websites and their performance in one workspace.</p><form><button type=\"submit\">Sign in</button></form><p class=\"ds-signin-foot\">Accounts are by invitation. You sign in at id.hatchtech.dev.</p></section>",
       "css": ".ds-signin{font-family:'Encode Sans Variable',sans-serif;width:min(400px,100%);background:#fff;border:1px solid var(--border,#d9e1e7);border-radius:5px;padding:28px 24px 24px;color:var(--ink,#10233a)}.ds-signin h1{font-size:24px;font-weight:700;letter-spacing:-.025em;margin:0 0 16px}.ds-signin label{display:grid;gap:5px;font-size:12px;font-weight:600;margin-bottom:14px}.ds-signin input{min-height:44px;border:1px solid var(--border,#d9e1e7);border-radius:4px;padding:8px 12px;background:#fff;caret-color:var(--rust,#b94d28)}.ds-signin button[type=submit]{width:100%;min-height:44px;background:var(--rust,#b94d28);color:#fff;border:0;border-radius:4px;cursor:pointer}.ds-signin-foot{display:flex;align-items:center;gap:9px;font-size:11px;color:var(--muted,#53677e);margin-top:20px}.ds-signin input:focus-visible,.ds-signin button:focus-visible{outline:2px solid var(--rust,#b94d28);outline-offset:4px}"
     }
   ],

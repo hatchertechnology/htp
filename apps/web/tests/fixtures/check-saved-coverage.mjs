@@ -1,9 +1,16 @@
 // Normal dashboard entry with synthetic saved detail responses; no external traffic or writes.
+// Runs against the built static dashboard (`npm run build:static`, then
+// `npm run static:serve`; loopback, override the origin with HTP_TEST_ORIGIN).
+// Sign-in, the HTP API and the data API are answered here. Set
+// HTP_FIXTURE_CHROME to use a system Chrome.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { chromium } from 'playwright'
-const origin = new URL('http://127.0.0.1:3105')
-if (process.env.NITRO_PORT) origin.port = process.env.NITRO_PORT
+import { API_HOST, DATA_HOST, accessTokenFor, identityProvider, launchOptions, seedIdentity } from './identity-session.mjs'
+const origin = new URL(process.env.HTP_TEST_ORIGIN || 'http://127.0.0.1:8788')
+if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1') throw new Error('This test only runs against loopback HTTP.')
 const files = ['seosmith-expanded.json', 'contracts/v2-partial.json', 'contracts/v2-truncated.json']
 const reports = await Promise.all(files.map(async file =>
   JSON.parse(await readFile(new URL(`../../../../supabase/tests/fixtures/${file}`, import.meta.url)))
@@ -13,9 +20,7 @@ reports[0] = { ...reports[0], stop_reason: 'resource_limit' }
 reports.push({ ...reports[1], evidence_contract: { ...reports[1].evidence_contract, version: 99 } })
 const ids = ['00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-000000000006', '00000000-0000-0000-0000-000000000007']
 const site = '00000000-0000-0000-0000-000000000003', user = '00000000-0000-0000-0000-000000000001'
-const time = '2026-11-01T00:00:00Z', exp = Math.floor(Date.now()/1000)+3600
-const token = `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({sub:user,exp})).toString('base64url')}.fake`
-
+const time = '2026-11-01T00:00:00Z'
 // Explicit receiver-v4 projections for these scenarios; legacy has no crawl field.
 const coverage = [
   { coverage_complete: false, evaluation_coverage_complete: null, evidence_contract_version: null, evidence_state: 'legacy_unknown' },
@@ -42,23 +47,26 @@ const details = reports.map((report, i) => ({
   },
   report,
 }))
-const browser = await chromium.launch({headless:true})
+const browser = await chromium.launch(launchOptions())
 const page = await browser.newPage({viewport:{width:390,height:844}}), errors=[], calls=[]
 page.on('pageerror', e=>errors.push(e.message))
-await page.addInitScript(({token,exp,user})=>localStorage.setItem('sb-supabase-auth-token',JSON.stringify({access_token:token,refresh_token:'fake',token_type:'bearer',expires_in:3600,expires_at:exp,user:{id:user,aud:'authenticated',role:'authenticated'}})),{token,exp,user})
+await seedIdentity(page, user, 'owner@example.test')
+const provider = identityProvider({ account: () => ({ sub: user, email: 'owner@example.test' }) })
+// API paths are logged as the dashboard sends them: the API origin, no /api prefix.
 await page.route('**/*', async route => {
  const req=route.request(), u=new URL(req.url()), path=u.pathname, json=data=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)})
- if (u.hostname==='supabase.hatchtech.dev' && path.includes('/auth/v1/')) return json({id:user,aud:'authenticated'})
- if (u.hostname!=='127.0.0.1') { calls.push(`BLOCKED ${req.method()} ${u.hostname}${path}`); return route.abort() }
- if (path.startsWith('/api/')) {
-   calls.push(`${req.method()} ${path}`)
-   if(req.method()!=='GET') { calls.push(`ABORTED ${req.method()} ${path}`); return route.abort() }
-   if(path==='/api/websites') return json({items:[{id:site,fqdn:'example.com'}],has_more:false})
-   if(path===`/api/websites/${site}/seo/audits`) return json({items:details.map(({report,...run})=>run),has_more:false,next_cursor:null})
-   const match=path.match(/\/seo\/audits\/([^/]+)$/); if(match) return json(details.find(d=>d.delivery_id===match[1]))
-   return json({connected:false,configured:false})
- }
- return route.continue()
+ if (u.hostname===origin.hostname) return route.continue()
+ if (await provider(route,u)) return
+ // The dashboard's saved-alert reads are RPCs on the data API; empty here.
+ if (u.hostname===DATA_HOST && req.method()==='POST' && /^\/rest\/v1\/rpc\/audit_(event|operational)_history$/.test(path)) return json(null)
+ if (u.hostname!==API_HOST) { calls.push(`BLOCKED ${req.method()} ${u.hostname}${path}`); return route.abort() }
+ calls.push(`${req.method()} ${path}`)
+ if (req.headers().authorization!==`Bearer ${accessTokenFor(user)}`) { calls.push(`BLOCKED unauthenticated ${req.method()} ${path}`); return route.abort() }
+ if (req.method()!=='GET') { calls.push(`ABORTED ${req.method()} ${path}`); return route.abort() }
+ if (path==='/websites') return json({items:[{id:site,fqdn:'example.com'}],has_more:false})
+ if (path===`/websites/${site}/seo/audits`) return json({items:details.map(({report,...run})=>run),has_more:false,next_cursor:null})
+ const match=path.match(/\/seo\/audits\/([^/]+)$/); if(match) return json(details.find(d=>d.delivery_id===match[1]))
+ return json({connected:false,configured:false})
 })
 try {
  await page.goto(origin.href, {waitUntil:'domcontentloaded'})
@@ -93,7 +101,7 @@ try {
  assert.match(await panel.innerText(), /Crawl coverage: Unknown · Evaluation coverage: Unknown/)
  await page.getByLabel('Inspect a run', {exact:true}).selectOption(ids[2])
  await panel.getByText(/observations were omitted/).waitFor()
- await page.screenshot({path:'/tmp/htp-saved-coverage-mobile.png',fullPage:true})
+ await page.screenshot({path:join(tmpdir(),'htp-saved-coverage-mobile.png'),fullPage:true})
  assert.deepEqual(errors,[])
  assert.ok(calls.some(c=>c.endsWith(`/seo/audits/${ids[2]}`)))
  assert.ok(!calls.some(c=>c.startsWith('BLOCKED')),calls.join('\n'))

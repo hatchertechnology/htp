@@ -1,5 +1,6 @@
 import { chromium } from 'playwright'
-const browser=await chromium.launch({headless:true})
+import { launchOptions } from './identity-session.mjs'
+const browser=await chromium.launch(launchOptions())
 try {
  const page=await browser.newPage(), errors=[]
  page.on('pageerror',error=>errors.push(error.message))

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { launchOptions } from './identity-session.mjs'
 
 const base = process.env.BING_FIXTURE_BASE_URL ?? 'http://127.0.0.1:4177'
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch(launchOptions())
 const page = await browser.newPage()
 const errors = []
 page.on('pageerror', error => errors.push(error.message))

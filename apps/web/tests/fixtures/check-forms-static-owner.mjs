@@ -1,7 +1,8 @@
 // Static pilot owner workflow: eligibility, hosts/origins, DNS begin/confirm and form save go through the owner API only.
-// Synthetic data only. Every request must stay on the fixture origin, and no Supabase table, RPC or Edge Function may run.
+// Synthetic data only. Every request must stay on the fixture origin, and no data-API table, RPC or platform function may run.
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { launchOptions } from './identity-session.mjs'
 
 const base = process.env.BING_FIXTURE_BASE_URL ?? 'http://127.0.0.1:4177'
 const origin = new URL(base).origin
@@ -18,7 +19,7 @@ const SAVE = `POST /websites/${SITE}/forms`
 const ORIGINS = `GET /websites/${SITE}/forms/origins?form_id=${FORM}&limit=100&offset=0`
 const RESPONSES = `GET /websites/${SITE}/forms/${FORM}/responses?limit=100&offset=0`
 
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch(launchOptions())
 
 // Every session records non-fixture http(s) requests and page errors, so a hosted call fails the check.
 async function session(query, viewport = { width: 1280, height: 800 }) {
@@ -41,8 +42,8 @@ async function session(query, viewport = { width: 1280, height: 800 }) {
 async function closeSession(s) { await s.page.close() }
 async function assertClean(s, label) {
   const state = await s.state()
-  assert.deepEqual(state.calls, [], `${label}: no Supabase RPC or Edge Function on the static pilot path`)
-  assert.deepEqual(state.queries, [], `${label}: no Supabase table read on the static pilot path`)
+  assert.deepEqual(state.calls, [], `${label}: no data-API RPC or platform function on the static pilot path`)
+  assert.deepEqual(state.queries, [], `${label}: no data-API table read on the static pilot path`)
   assert.deepEqual(s.hosted, [], `${label}: no alternate hosted request`)
   assert.deepEqual(s.errors, [], `${label}: no page error`)
   return state

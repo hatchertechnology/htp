@@ -29,7 +29,7 @@ const workspace = {
   selectWebsite: () => false,
 }
 function pageOf(items: any[]) { return { items, has_more: false } }
-const supabase = {
+const dataClient = {
   from(table: string) {
     queries.push(table)
     const query: any = { select: () => query, eq: () => query, in: () => query, order: () => query, range: () => query, then: (resolve: (value: unknown) => void) => resolve({ data: tableData[table] ?? [], error: null }) }
@@ -63,8 +63,8 @@ Object.assign(globalThis, vue, {
   useWorkspace: () => workspace,
   useHead: () => undefined,
   useAuth: () => ({ user, ready: ref(true), accessToken: async () => 'fixture-token' }),
-  useRuntimeConfig: () => ({ public: { supabaseUrl: 'https://example.test', apiBaseUrl: 'https://api.example.test', staticDashboard: staticMode, rolloutFormsPilot: flags === 'pilot', rolloutForms: flags === 'legacy', rolloutFormsResponses: true, rolloutFormsNotifications: false } }),
-  useNuxtApp: () => ({ $data: supabase }),
+  useRuntimeConfig: () => ({ public: { apiBaseUrl: 'https://api.example.test', staticDashboard: staticMode, rolloutFormsPilot: flags === 'pilot', rolloutForms: flags === 'legacy', rolloutFormsResponses: true, rolloutFormsNotifications: false } }),
+  useNuxtApp: () => ({ $data: dataClient }),
   $fetch: transport,
   formsPageFixture: {
     apiCalls: () => [...apiCalls], calls: () => [...calls], queries: () => [...queries],

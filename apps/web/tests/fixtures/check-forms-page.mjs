@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { launchOptions } from './identity-session.mjs'
 
 const base = process.env.BING_FIXTURE_BASE_URL ?? 'http://127.0.0.1:4177'
 const url = query => new URL('/tests/fixtures/forms-page.html' + query, base).href
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch(launchOptions())
 
 async function open(query, viewport = { width: 1280, height: 800 }) {
   const page = await browser.newPage({ viewport })

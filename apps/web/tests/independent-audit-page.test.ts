@@ -25,7 +25,7 @@ function setup(flags: Record<string, unknown> = {rolloutComparisons:true}, chang
     if (path.endsWith('/seo/audits')) return {items:[],next_cursor:null}
     throw new Error(`Unexpected synthetic path ${path}`)
   })
-  const legacy=vi.fn(() => {throw new Error('Static UI reached Supabase RPC')})
+  const legacy=vi.fn(() => {throw new Error('Static UI reached a data-API RPC')})
   const ws={selectedId:ref(site),selected:ref({fqdn:'new.example'}),user:ref({id:'owner'}),request}
   const confirm=vi.fn(() => false), click=vi.fn()
   vi.stubGlobal('window',{confirm})
