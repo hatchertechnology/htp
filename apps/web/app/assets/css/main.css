@@ -229,6 +229,13 @@ h1{font-size:30px} h2{font-size:21px} .desk-rail{flex-wrap:wrap;gap:10px;padding
 .vital-list dd { display: flex; justify-content: space-between; gap: 12px; margin: 5px 0 0; flex-wrap: wrap; }
 .vital-list dd strong { font-size: 23px; font-variant-numeric: tabular-nums; }
 .vital-list dd span { font-size: 13px; color: #53677e; }
+/* Real users: the rating is always written out; colour only reinforces it. */
+.vital-list > div[data-rating="good"] dd span { color: #1f6b3a; font-weight: 600; }
+.vital-list > div[data-rating="needs-improvement"] dd span { color: #8a5a00; font-weight: 600; }
+.vital-list > div[data-rating="poor"] dd span { color: #a3261c; font-weight: 600; }
+.rum-errors li { flex-direction: column; gap: 4px; }
+.rum-errors pre { margin: 6px 0 0; padding: 10px; max-height: 240px; overflow: auto; background: #f3f6f8; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rum-snippet { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
 .audit-list { padding: 0; list-style: none; }
 .audit-list li { padding: 12px 0; border-top: 1px solid #d9e1e7; display: flex; justify-content: space-between; gap: 16px; }
 .business-picker { padding: 16px 0; }

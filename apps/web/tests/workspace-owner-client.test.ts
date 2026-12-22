@@ -94,3 +94,23 @@ it.each([true, false])('workspace forwards owner payloads, query, signal and res
     expect(fetch).not.toHaveBeenCalled()
   } finally { scope.stop() }
 })
+
+const rumSite = '7b0d7f0e-5a43-4c57-9a4e-0d1c2b3a4f5e', rumApi = 'https://api.example.test'
+it('static dashboard: sends the RUM settings and data reads to the API', () => {
+  expect(resolveWorkspaceOwnerPath(`/api/websites/${rumSite}/rum`, 'GET', true, rumApi)).toBe(`${rumApi}/websites/${rumSite}/rum`)
+  expect(resolveWorkspaceOwnerPath(`/api/websites/${rumSite}/rum`, 'PUT', true, rumApi)).toBe(`${rumApi}/websites/${rumSite}/rum`)
+  for (const part of ['summary', 'pages', 'errors', 'forms']) {
+    const path = `/api/websites/${rumSite}/rum/${part}?from=2026-12-01T00%3A00%3A00Z&to=2026-12-08T00%3A00%3A00Z`
+    expect(resolveWorkspaceOwnerPath(path, 'GET', true, rumApi)).toBe(`${rumApi}${path.slice(4)}`)
+  }
+})
+it('static dashboard: leaves every other RUM-shaped path alone', () => {
+  for (const [path, method] of [
+    [`/api/websites/${rumSite}/rum/summary`, 'POST'],
+    [`/api/websites/${rumSite}/rum/other`, 'GET'],
+    [`/api/websites/${rumSite}/rum/summary?from=x&evil=1`, 'GET'],
+    [`/api/websites/${rumSite}/rum`, 'DELETE'],
+    [`/api/websites/not-a-uuid/rum`, 'GET'],
+  ] as const) expect(resolveWorkspaceOwnerPath(path, method, true, rumApi)).toBe(path)
+  expect(resolveWorkspaceOwnerPath(`/api/websites/${rumSite}/rum`, 'GET', false, rumApi)).toBe(`/api/websites/${rumSite}/rum`)
+})
