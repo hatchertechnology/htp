@@ -3,7 +3,7 @@ import { formsSurface } from '#shared/utils/forms-availability'
 useHead({ title: 'Hatch · Forms' })
 const ws = useWorkspace()
 const config = useRuntimeConfig()
-const surface = computed(() => formsSurface(config.public as { rolloutForms?: unknown; rolloutFormsPilot?: unknown }))
+const surface = computed(() => formsSurface(config.public as Parameters<typeof formsSurface>[0]))
 </script>
 
 <template>

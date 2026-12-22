@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { formsSurface } from '../shared/utils/forms-availability'
+import { formsSurface, formsVerificationOnly } from '../shared/utils/forms-availability'
 
 it('reports no Forms surface while every flag is off', () => {
   expect(formsSurface({})).toEqual({ enabled: false })
@@ -19,4 +19,12 @@ it('treats non-boolean truthy values as off', () => {
     expect(formsSurface({ rolloutForms: value })).toEqual({ enabled: false })
     expect(formsSurface({ rolloutFormsPilot: value })).toEqual({ enabled: false })
   }
+})
+
+it('holds every Forms surface while the verification-only switch is on', () => {
+  expect(formsVerificationOnly({ rolloutFormsVerification: true })).toBe(true)
+  for (const value of [undefined, false, 'true', 1]) expect(formsVerificationOnly({ rolloutFormsVerification: value })).toBe(false)
+  expect(formsSurface({ rolloutFormsVerification: true })).toEqual({ enabled: false })
+  expect(formsSurface({ rolloutForms: true, rolloutFormsPilot: true, rolloutFormsVerification: true })).toEqual({ enabled: false })
+  expect(formsSurface({ rolloutFormsPilot: true, rolloutFormsVerification: 'true' })).toEqual({ enabled: true, mode: 'pilot' })
 })

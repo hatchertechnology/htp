@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { FQDN_ERROR, normalizeFqdn } from '#shared/utils/fqdn'
 import { businessProfileEnabled } from '#shared/utils/features'
+import { formsVerificationOnly } from '#shared/utils/forms-availability'
 useHead({ title: 'Hatch · Websites' })
 const ws = useWorkspace()
+const formsVerificationEnabled = formsVerificationOnly(useRuntimeConfig().public)
 const { saving, error: mutationError, mutate } = useWebsites()
 const toast = useToast()
 const site = computed(() => ws.selected.value)
@@ -178,6 +180,11 @@ async function reloadDeleted() {
       <section class="surface settings-section" aria-labelledby="repository-heading">
         <h2 id="repository-heading">GitHub repository</h2>
         <RepositorySettings :website-id="site.id" :fqdn="site.fqdn" />
+      </section>
+
+      <section v-if="formsVerificationEnabled" class="surface settings-section" aria-labelledby="verification-heading">
+        <h2 id="verification-heading">Domain verification</h2>
+        <WebsiteFormVerification :website-id="site.id" :fqdn="site.fqdn" />
       </section>
     </template>
 

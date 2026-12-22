@@ -18,6 +18,7 @@ export default defineNuxtConfig({
       rolloutForms: false,
       rolloutFormsConfirmation: false,
       rolloutFormsPilot: false,
+      rolloutFormsVerification: false,
       rolloutFormsResponses: false,
       rolloutFormsNotifications: false,
       rolloutSearchEvidence: false,

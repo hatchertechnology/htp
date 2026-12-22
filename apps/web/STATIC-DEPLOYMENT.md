@@ -48,6 +48,8 @@ without page sampling, Forms and provider Connect. The production flags are:
 | `NUXT_PUBLIC_ROLLOUT_FORMS_RESPONSES` | Response status and delete controls. |
 | `NUXT_PUBLIC_ROLLOUT_PROVIDER_CONNECT` | New Google and Bing connections through the API's provider flow. |
 
+Not enabled in production: `NUXT_PUBLIC_ROLLOUT_FORMS_VERIFICATION` shows only an owner's domain verification on the Websites page and holds every other Forms surface, whatever the other Forms flags say.
+
 Other flags in `nuxt.config.ts` (`rolloutFormsNotifications`,
 `rolloutFormsConfirmation`, `rolloutSearchEvidence`, `rolloutComparisons`,
 `rolloutComparisonsReadOnly`, `rolloutLifecycle`, `rolloutRemediation`,
