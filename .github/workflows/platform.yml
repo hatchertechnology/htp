@@ -1,0 +1,57 @@
+name: Platform checks
+
+# The data platform on stock images: PostgreSQL, PostgREST, the gateway, the
+# background functions and the scheduler, then the API's sign-in checks
+# against it. No Supabase service or image is involved.
+on:
+  pull_request:
+    paths:
+      - "supabase/platform/**"
+      - "supabase/migrations/**"
+      - "supabase/functions/**"
+      - "scripts/platform/**"
+      - "apps/api/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/platform.yml"
+  push:
+    branches: [main, "feat/platform-*"]
+    paths:
+      - "supabase/platform/**"
+      - "supabase/migrations/**"
+      - "supabase/functions/**"
+      - "scripts/platform/**"
+      - "apps/api/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/platform.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stack:
+    name: Stack and API sign-in checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.1
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the API
+        run: cargo build --locked -p htp-api
+      - name: Platform checks and API sign-in checks
+        run: scripts/platform/stack.sh test
