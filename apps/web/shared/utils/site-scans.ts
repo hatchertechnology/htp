@@ -53,3 +53,21 @@ export function scanMessage(status: ScanStatus, now: Date): string | null {
   if (active.ahead === 0) return 'Waiting. This scan is next.'
   return active.ahead === 1 ? 'Waiting. 1 scan is ahead of this one.' : `Waiting. ${active.ahead} scans are ahead of this one.`
 }
+
+/**
+ * Words for screen readers when the scan's state changes. They carry no elapsed
+ * time, so they stay the same while the state does. Null keeps the last ones.
+ */
+export function scanAnnouncement(before: ScanStatus | null, after: ScanStatus | null): string | null {
+  if (!after) return ''
+  const { active, last } = after
+  if (active?.state === 'scanning') return 'Scanning now.'
+  if (active?.state === 'waiting' && !after.scanner_offline) return 'Scan waiting.'
+  // The offline and failure texts have no time in them.
+  if (active) return scanMessage(after, new Date())
+  // Nothing to say about a site that was idle when first read.
+  if (!before) return ''
+  if (!before.active) return null
+  if (last?.id !== before.active.id) return ''
+  return last.state === 'done' ? 'Scan finished.' : scanMessage(after, new Date())
+}
