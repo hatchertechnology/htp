@@ -8,19 +8,28 @@ import {
   siteScanFixtures,
   siteScanProfile,
   syntheticSiteScanResults,
+  validateSiteScanObservation,
   validateSiteScanResults,
 } from './site-scan-contract.mjs';
 import { readJson } from './plugin-contract.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const contracts = join(root, 'docs/plugin-contract');
-const trace = (results, id) => results.observations.find(o => o.id === id);
+const scenarioById = id => siteScanFixtures.scenarios.find(s => s.id === id);
+const expected = scenario => ({ id: scenario.id, ...structuredClone(scenario.expected) });
 const source = readFileSync(join(root, 'apps/api/src/mcp.rs'), 'utf8');
 const STATUS = { active: null, last: null, next_automatic_at: null, can_request_at: null, scanner_offline: false };
 
 test('all hosts validate the synthetic owner and denial transcripts', () => {
   for (const host of ['backend', 'claude', 'codex', 'pi']) {
     assert.equal(validateSiteScanResults(siteScanFixtures, syntheticSiteScanResults(host)), undefined);
+  }
+});
+
+// The semantic rules on their own, without the golden comparison.
+test('every synthetic expectation satisfies the semantic rules', () => {
+  for (const scenario of siteScanFixtures.scenarios) {
+    assert.equal(validateSiteScanObservation(scenario, expected(scenario)), undefined);
   }
 });
 
@@ -79,7 +88,7 @@ for (const [name, id, mutate] of [
   ['a refused request creates a scan', 'htp.request_website_scan.too_soon', o => { o.effects.scansCreated = 1; }],
   ['a repeat request creates another scan', 'htp.request_website_scan.active', o => { o.effects.scansCreated = 1; }],
   ['active without an active scan', 'htp.request_website_scan.active', o => { o.result.scan.active = null; }],
-  ['unknown outcome', 'htp.request_website_scan.created', o => { o.result.outcome = 'queued'; }],
+  ['unknown outcome', 'htp.request_website_scan.active', o => { o.result.outcome = 'queued'; }],
   ['unknown scan state', 'htp.get_website_scan.paused', o => { o.result.active.state = 'stalled'; }],
   ['free text as a failure code', 'htp.get_website_scan.failed', o => { o.result.last.error = 'Connection to the site timed out'; }],
   ['unexpected status field', 'htp.get_website_scan.waiting', o => { o.result.worker = 'fixture-only'; }],
@@ -90,9 +99,10 @@ for (const [name, id, mutate] of [
   ['non-owner told the site exists', 'htp.request_website_scan.non_owner', o => { o.result.status = 403; }],
 ]) {
   test('reject ' + name, () => {
-    const results = syntheticSiteScanResults();
-    mutate(trace(results, id));
-    assert.throws(() => validateSiteScanResults(siteScanFixtures, results));
+    const scenario = scenarioById(id);
+    const observation = expected(scenario);
+    mutate(observation);
+    assert.throws(() => validateSiteScanObservation(scenario, observation), assert.AssertionError);
   });
 }
 

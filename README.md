@@ -568,7 +568,8 @@ call; it defaults to the origin of `MCP_RESOURCE_URL`. See the
 
 ## Seosmith technical SEO audits
 
-HTP accepts website-scoped Seosmith pushes and owner-authenticated JSON imports.
+HTP accepts Seosmith reports for the scans it asked for, and owner-authenticated
+JSON imports.
 The Overview → Technical SEO section retains every run, plots history by scan
 time, and provides searchable findings and checked URLs. Complete runs with
 matching settings support finding-change comparisons.

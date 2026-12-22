@@ -31,8 +31,10 @@ become links.
 ## Scans and the worker
 
 A signed-in owner requests a scan with `POST /websites/{id}/scans`, and HTP also
-queues every site again 48 hours after its last scan ended. One scan runs at a
-time, across all sites. One SEOsmith worker, with one credential, takes its work
+queues every site again 48 hours after its last scan ended, or 6 hours after a
+failed one. A scan fails with `site_unreachable` when no page answers with a 2xx
+status, which includes a site that only redirects. One scan runs at a time,
+across all sites. One SEOsmith worker, with one credential, takes its work
 from that queue: it claims the next scan
 (`POST /integrations/seosmith/scans/claim`), says it is still working
 (`/scans/{id}/report`) or gave up (`/scans/{id}/fail`), and delivers the report

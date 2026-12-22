@@ -34,7 +34,8 @@ one across all sites. `last` is `null` or
 `{id,state,finished_at,error,report_saved}` with `state` `done` or `failed`.
 `error` is `null` or one of the fixed words in `failureCodes`; no page content or
 address appears in scan status. When `report_saved` is true, `id` is the
-`delivery_id` of `website_audit_detail`.
+`delivery_id` of `website_audit_detail`. `site_unreachable` means no page
+answered with a 2xx status, which includes a site that only redirects.
 
 **`paused` and `scanner_offline` mean the scan continues by itself and must not be
 requested again.** Neither is a failure.
