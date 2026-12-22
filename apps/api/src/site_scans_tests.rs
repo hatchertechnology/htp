@@ -313,6 +313,8 @@ async fn unknown_credential_is_403_after_one_lookup_and_no_rpc() {
     assert_eq!(headers["apikey"], SERVICE_KEY);
     assert!(query.contains("select=id"));
     assert!(!query.contains(WORKER));
+    // A disabled worker passes this pre-check; the database decides.
+    assert!(!query.contains("enabled"));
 }
 
 #[tokio::test]

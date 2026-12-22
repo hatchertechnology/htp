@@ -842,6 +842,8 @@ async fn an_unknown_token_is_403_before_admit_and_holds_no_permit() {
         assert_eq!(lookups[0].0["apikey"], SERVICE_KEY);
         assert!(!lookups[0].1.contains("xxxxxxxx"));
         assert!(lookups[0].1.contains("select=id"));
+        // A disabled worker passes this pre-check; the database decides.
+        assert!(!lookups[0].1.contains("enabled"));
     }
     // With the validation slot busy, a bogus token still gets its 403, not 429.
     upstream.worker_replies(200, json!([{"id": Uuid::nil()}]));
