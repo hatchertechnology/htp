@@ -34,7 +34,7 @@ const TIMED_OUT = Symbol('timed out')
 export async function loadRum<T>(
   request: (path: string, signal: AbortSignal) => Promise<unknown>,
   path: string,
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; valid?: (data: unknown) => boolean } = {},
 ): Promise<RumState<T>> {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -45,7 +45,7 @@ export async function loadRum<T>(
         timer = setTimeout(() => { controller.abort(); resolve(TIMED_OUT) }, opts.timeoutMs ?? 4000)
       }),
     ])
-    if (answer !== TIMED_OUT && typeof answer === 'object' && answer !== null && !Array.isArray(answer) && (answer as { available?: unknown }).available === true) {
+    if (answer !== TIMED_OUT && typeof answer === 'object' && answer !== null && !Array.isArray(answer) && (answer as { available?: unknown }).available === true && (opts.valid?.(answer) ?? true)) {
       return { kind: 'ready', data: answer as T }
     }
     return { kind: 'hidden' }
@@ -54,6 +54,25 @@ export async function loadRum<T>(
   } finally {
     clearTimeout(timer)
   }
+}
+
+// The pane renders these fields directly, so an answer missing one must hide
+// the pane rather than throw while rendering.
+type Row = Record<string, unknown>
+const row = (value: unknown): value is Row => typeof value === 'object' && value !== null && !Array.isArray(value)
+const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value)
+const measure = (value: unknown) => value === null || count(value)
+const label = (value: unknown) => value === null || typeof value === 'string'
+const list = (value: unknown, each: (item: Row) => boolean) => Array.isArray(value) && value.every(item => row(item) && each(item))
+export const rumShape: Record<RumPart, (data: unknown) => boolean> = {
+  summary: data => row(data) && count(data.views) && count(data.sessions) && count(data.errors)
+    && row(data.vitals) && ['lcp_ms', 'inp_ms', 'cls', 'fcp_ms', 'ttfb_ms'].every(name => measure((data.vitals as Row)[name]))
+    && list(data.daily, day => label(day.date) && count(day.views) && measure(day.lcp_ms)),
+  pages: data => row(data) && list(data.pages, page => label(page.path) && count(page.views) && measure(page.lcp_ms) && measure(page.inp_ms) && measure(page.cls)),
+  forms: data => row(data) && list(data.forms, form => label(form.form) && label(form.path) && count(form.started) && count(form.submitted) && measure(form.rate)),
+  errors: data => row(data)
+    && list(data.groups, group => label(group.message) && count(group.count) && count(group.pages) && label(group.last_seen))
+    && list(data.recent, item => ['time', 'message', 'stack', 'source', 'path', 'browser'].every(name => label(item[name]))),
 }
 
 // Google's published thresholds: at or under the first is good, over the second is poor.

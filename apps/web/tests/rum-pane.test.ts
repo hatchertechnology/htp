@@ -25,6 +25,7 @@ describe('RealUserMonitoring.vue', () => {
   it('goes through loadRum for every read', () => {
     expect(source.match(/ws\.request/g)?.length).toBe(1)
     expect(source).toMatch(/loadRum</)
+    expect(source).toMatch(/valid: rumShape\[part\]/)
   })
 })
 

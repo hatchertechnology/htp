@@ -15,6 +15,7 @@ function render() {
     .replaceAll('__WEBSITE_ID__', JSON.stringify('7b0d7f0e-5a43-4c57-9a4e-0d1c2b3a4f5e'))
     .replaceAll('__FQDN__', JSON.stringify('www.example.com'))
     .replaceAll('__SDK__', JSON.stringify('0.4.4'))
+    .replaceAll('__SRI__', JSON.stringify('sha384-fixture'))
 }
 
 type Form = { tagName: 'FORM'; getAttribute(name: string): string | null }
@@ -25,7 +26,7 @@ const field = (owner: Form | null) => ({ tagName: 'INPUT', closest: (selector: s
 
 function page(forms: Form[], sdk = true) {
   const listeners: Record<string, ((event: unknown) => void)[]> = {}
-  const appended: { src?: string; async?: boolean; onload?: () => void }[] = []
+  const appended: { src?: string; async?: boolean; integrity?: string; crossOrigin?: string; onload?: () => void }[] = []
   const actions: [string, unknown][] = []
   const inits: Record<string, unknown>[] = []
   const window: Record<string, unknown> = {}
@@ -55,6 +56,8 @@ describe('the RUM page tag', () => {
     expect(appended).toHaveLength(1)
     expect(appended[0]!.src).toBe('https://browsersdk.openobserve.ai/0.4.4/openobserve-rum-slim.js')
     expect(appended[0]!.async).toBe(true)
+    expect(appended[0]!.integrity).toBe('sha384-fixture')
+    expect(appended[0]!.crossOrigin).toBe('anonymous')
     expect(inits).toEqual([expect.objectContaining({
       proxy: `https://api.example.test/rum/i/${KEY}`,
       clientToken: 'htp',

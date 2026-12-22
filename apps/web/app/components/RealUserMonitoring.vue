@@ -4,7 +4,7 @@
 // simply not there. It has no error, loading or retry state by design.
 import { formatInstant } from '#shared/utils/local-time'
 import {
-  formatMs, formatRate, loadRum, rumPath, rumRange, vitalRating,
+  formatMs, formatRate, loadRum, rumPath, rumRange, rumShape, vitalRating,
   type RumErrors, type RumForms, type RumPages, type RumPart, type RumSummary, type RumVital,
 } from '#shared/utils/rum'
 
@@ -21,7 +21,7 @@ async function load() {
   summary.value = null; pages.value = null; forms.value = null; errors.value = null
   const id = ws.selectedId.value, range = rumRange(start.value, end.value)
   if (!ws.user.value || !id || !range) return
-  const get = <T>(part: RumPart) => loadRum<T>((path, signal) => ws.request<unknown>(path, { signal }), rumPath(id, part, range))
+  const get = <T>(part: RumPart) => loadRum<T>((path, signal) => ws.request<unknown>(path, { signal }), rumPath(id, part, range), { valid: rumShape[part] })
   const summaryState = await get<RumSummary>('summary')
   if (current !== generation) return
   if (summaryState.kind !== 'ready') return

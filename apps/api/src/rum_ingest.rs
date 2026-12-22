@@ -30,7 +30,46 @@ pub(crate) const BURST: f64 = 120.0;
 pub(crate) const PER_MINUTE: f64 = 60.0;
 pub(crate) const IN_FLIGHT: usize = 64;
 pub(crate) const LOOKUP_TTL: Duration = Duration::from_secs(60);
-const LOOKUP_CAP: usize = 10_000;
+pub(crate) const LOOKUP_CAP: usize = 10_000;
+/// Uncached key lookups allowed at once; more are refused, not queued, so a
+/// flood of invented keys cannot load the database the dashboard shares.
+pub(crate) const LOOKUP_CONCURRENCY: usize = 8;
+/// How long a browser may take to send its batch while holding a slot.
+pub(crate) const BODY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bounds on one event, and on how many distinct field names this process
+/// will ever pass on: each new name becomes a column in a store all websites
+/// share.
+pub(crate) const MAX_LEAVES: usize = 200;
+pub(crate) const MAX_DEPTH: usize = 8;
+pub(crate) const FIELD_CAP: usize = 1000;
+/// The top-level members the browser SDK sends. Anything else is removed.
+const SDK_MEMBERS: [&str; 25] = [
+    "_o2",
+    "action",
+    "application",
+    "connectivity",
+    "context",
+    "date",
+    "device",
+    "display",
+    "env",
+    "error",
+    "long_task",
+    "o2tags",
+    "os",
+    "privacy",
+    "resource",
+    "service",
+    "session",
+    "source",
+    "synthetics",
+    "tab",
+    "type",
+    "usr",
+    "version",
+    "view",
+    "vital",
+];
 const MAX_PATH: usize = 512;
 const MAX_PARAM: usize = 200;
 /// The only parameters of the browser's request that reach the store.
@@ -100,9 +139,99 @@ pub(crate) fn parse_forward(o2forward: &str) -> Option<Forward> {
     })
 }
 
-/// Rewrites a batch so every event belongs to `site`. Lines that are not JSON
-/// objects are dropped. Returns the new body and the number of lines kept.
-pub(crate) fn rewrite_batch(body: &str, site: &Site, country: Option<&str>) -> (String, usize) {
+/// The field names this process has passed to the store. Once full, an event
+/// keeps its known fields and loses any new ones.
+pub(crate) struct FieldRegistry {
+    cap: usize,
+    seen: Mutex<std::collections::HashSet<String>>,
+}
+
+impl FieldRegistry {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            seen: Mutex::default(),
+        }
+    }
+}
+
+fn plain_key(key: &str) -> bool {
+    (1..=64).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// Keeps only the named string members of an object, each cut to `limit`.
+fn only_strings(value: Option<&mut Value>, allowed: &[(&str, usize)]) {
+    let Some(Value::Object(map)) = value else {
+        return;
+    };
+    map.retain(|name, member| {
+        let limit = allowed.iter().find(|(key, _)| key == name).map(|(_, n)| *n);
+        match (limit, member.as_str()) {
+            (Some(limit), Some(text)) => {
+                *member = json!(text.chars().take(limit).collect::<String>());
+                true
+            }
+            _ => false,
+        }
+    });
+}
+
+/// Removes members with odd names or names the registry has no room for.
+/// `false` when the event is too deep or too wide to keep at all.
+fn prune(
+    value: &mut Value,
+    path: &mut String,
+    depth: usize,
+    leaves: &mut usize,
+    known: &mut std::collections::HashSet<String>,
+    cap: usize,
+) -> bool {
+    let Value::Object(map) = value else {
+        return true;
+    };
+    if depth >= MAX_DEPTH {
+        return false;
+    }
+    let mut fits = true;
+    map.retain(|key, member| {
+        if !fits {
+            return true;
+        }
+        if !plain_key(key) {
+            return false;
+        }
+        let parent = path.len();
+        if parent > 0 {
+            path.push('.');
+        }
+        path.push_str(key);
+        let keep = if member.is_object() {
+            fits = prune(member, path, depth + 1, leaves, known, cap);
+            true
+        } else {
+            *leaves += 1;
+            fits = *leaves <= MAX_LEAVES;
+            known.contains(path.as_str()) || (known.len() < cap && known.insert(path.clone()))
+        };
+        path.truncate(parent);
+        keep
+    });
+    fits
+}
+
+/// Rewrites a batch so every event belongs to `site` and carries only what the
+/// SDK sends. Lines that are not JSON objects, or are too deep or too wide,
+/// are dropped. Returns the new body and the number of lines kept.
+pub(crate) fn rewrite_batch(
+    body: &str,
+    site: &Site,
+    country: Option<&str>,
+    fields: &FieldRegistry,
+) -> (String, usize) {
+    let mut known = fields.seen.lock().unwrap_or_else(PoisonError::into_inner);
     let id = site.id.to_string();
     let country = country.filter(|code| {
         code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()) && *code != "XX"
@@ -116,6 +245,27 @@ pub(crate) fn rewrite_batch(body: &str, site: &Site, country: Option<&str>) -> (
         // The store flattens nested keys with `_`, so `htp`, `htp_x` and
         // `HTP-x` could all land in a column this module owns.
         event.retain(|name, _| !name.to_ascii_lowercase().starts_with("htp"));
+        event.retain(|name, _| SDK_MEMBERS.contains(&name.as_str()));
+        only_strings(
+            event.get_mut("context"),
+            &[("form", 100), ("path", MAX_PATH)],
+        );
+        only_strings(event.get_mut("usr"), &[("anonymous_id", 100), ("id", 100)]);
+        let mut event = Value::Object(event);
+        let mut leaves = 0;
+        if !prune(
+            &mut event,
+            &mut String::new(),
+            0,
+            &mut leaves,
+            &mut known,
+            fields.cap,
+        ) {
+            continue;
+        }
+        let Value::Object(mut event) = event else {
+            continue;
+        };
         let path = event
             .get("view")
             .and_then(|view| view.get("url"))
@@ -157,6 +307,8 @@ pub(crate) struct Lookup {
     url: String,
     service_key: String,
     cache: Arc<Mutex<Cached>>,
+    cap: usize,
+    gate: Arc<tokio::sync::Semaphore>,
 }
 
 impl Lookup {
@@ -170,7 +322,15 @@ impl Lookup {
             url: format!("{}/rest/v1/rpc/rum_site", data_api.trim_end_matches('/')),
             service_key: service_key.to_owned(),
             cache: Arc::default(),
+            cap: LOOKUP_CAP,
+            gate: Arc::new(tokio::sync::Semaphore::new(LOOKUP_CONCURRENCY)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_cap(mut self, cap: usize) -> Self {
+        self.cap = cap;
+        self
     }
 
     /// `None` when the data API or its service key is not configured.
@@ -179,7 +339,8 @@ impl Lookup {
         Some(Self::new(&var("SUPABASE_URL")?, &var("HTP_SERVICE_TOKEN")?))
     }
 
-    /// `Err` when the data API could not be asked; nothing is cached then.
+    /// `Err` when the data API could not be asked, or too many lookups are
+    /// already in flight; nothing is cached then.
     pub(crate) async fn site(&self, key: &str) -> Result<Option<Site>, ()> {
         if key.len() != 32 || !key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Ok(None);
@@ -189,6 +350,7 @@ impl Lookup {
         {
             return Ok(site.clone());
         }
+        let _turn = self.gate.try_acquire().map_err(|_| ())?;
         let response = self
             .client
             .post(&self.url)
@@ -208,10 +370,14 @@ impl Lookup {
             .into_iter()
             .next();
         let mut cache = self.cached();
-        if cache.len() >= LOOKUP_CAP {
-            cache.clear();
+        if cache.len() >= self.cap {
+            cache.retain(|_, (at, _)| at.elapsed() < LOOKUP_TTL);
         }
-        cache.insert(key.to_owned(), (Instant::now(), site.clone()));
+        // Real websites are always remembered; invented keys only while there
+        // is room, so a flood of them cannot push a real one out.
+        if site.is_some() || cache.len() < self.cap {
+            cache.insert(key.to_owned(), (Instant::now(), site.clone()));
+        }
         Ok(site)
     }
 
@@ -232,6 +398,8 @@ pub(crate) struct IngestState {
     pub(crate) api_base: String,
     buckets: Arc<Mutex<HashMap<String, Bucket>>>,
     slots: Arc<tokio::sync::Semaphore>,
+    fields: Arc<FieldRegistry>,
+    body_timeout: Duration,
 }
 
 impl IngestState {
@@ -242,7 +410,15 @@ impl IngestState {
             api_base: api_base.trim_end_matches('/').to_owned(),
             buckets: Arc::default(),
             slots: Arc::new(tokio::sync::Semaphore::new(IN_FLIGHT)),
+            fields: Arc::new(FieldRegistry::new(FIELD_CAP)),
+            body_timeout: BODY_TIMEOUT,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_body_timeout(mut self, timeout: Duration) -> Self {
+        self.body_timeout = timeout;
+        self
     }
 
     /// `None` unless the store, the data API and the API's own public
@@ -277,6 +453,11 @@ impl IngestState {
 
 /// The browser SDK release the page tag loads. Verified against the store.
 pub(crate) const RUM_SDK_VERSION: &str = "0.4.4";
+/// Subresource integrity of that release's `openobserve-rum-slim.js`, so a
+/// changed file at the SDK's host does not run on a customer's page. Update
+/// together with the version.
+pub(crate) const RUM_SDK_INTEGRITY: &str =
+    "sha384-/W7ucRUxd+nuwMuxSKuSG6jGPECXR9ej4hRA/U/aqTw+vDkBZFLwSyUN5WqtQIWM";
 
 /// The page tag for one website. Every value goes in as a JSON string, with
 /// `<` escaped so the text is safe wherever a browser meets it.
@@ -292,6 +473,7 @@ pub(crate) fn render_script(api_base: &str, key: &str, site: &Site, sdk_version:
         .replace("__WEBSITE_ID__", &quoted(&site.id.to_string()))
         .replace("__FQDN__", &quoted(&site.fqdn))
         .replace("__SDK__", &quoted(sdk_version))
+        .replace("__SRI__", &quoted(RUM_SDK_INTEGRITY))
 }
 
 async fn script(State(state): State<IngestState>, Path(file): Path<String>) -> Response {
@@ -444,7 +626,13 @@ async fn ingest(
     let Ok(_slot) = state.slots.try_acquire() else {
         return dropped("dropped_busy", origin);
     };
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
+    // A sender that trickles its batch must not keep a slot from everyone else.
+    let Ok(read) =
+        tokio::time::timeout(state.body_timeout, axum::body::to_bytes(body, MAX_BODY)).await
+    else {
+        return dropped("dropped_slow", origin);
+    };
+    let Ok(bytes) = read else {
         return done(StatusCode::PAYLOAD_TOO_LARGE, Some(origin));
     };
     let Ok(body) = std::str::from_utf8(&bytes) else {
@@ -453,7 +641,7 @@ async fn ingest(
     if body.lines().filter(|line| !line.is_empty()).count() > MAX_LINES {
         return done(StatusCode::PAYLOAD_TOO_LARGE, Some(origin));
     }
-    let (batch, kept) = rewrite_batch(body, &site, text("cf-ipcountry"));
+    let (batch, kept) = rewrite_batch(body, &site, text("cf-ipcountry"), &state.fields);
     if kept == 0 {
         return dropped("dropped_empty", origin);
     }

@@ -131,7 +131,7 @@ Every later task takes its column names, parameter names and SDK version from th
 - Modify: `apps/api/src/lib.rs` (`mod rum_ingest;`, merge `rum_ingest::router()` into `root` beside `form_ingress::router()`)
 
 **Interfaces:**
-- Consumes: `o2::O2Client` (Task 3); `rum_site` RPC (Task 2), called with the service key from `HTP_RUM_SERVICE_KEY` against `SUPABASE_URL`, as `form_ingress.rs` calls its RPCs.
+- Consumes: `o2::O2Client` (Task 3); `rum_site` RPC (Task 2), called with the API's own service token (`HTP_SERVICE_TOKEN`) against `SUPABASE_URL`, as `form_ingress.rs` calls its RPCs.
 - Produces:
   ```rust
   pub fn router() -> Router;            // 404 for every path when O2Client::from_env() is None
@@ -295,7 +295,7 @@ Changes the cluster and one live website. Needs the owner's go-ahead when reache
 
 - [ ] **Step 1: Merge** the feature branch after CI is green (owner's call) and note the image digest from the "Container images" run.
 - [ ] **Step 2: Apply the migration** to the production database with `scripts/platform/migrate.sh`.
-- [ ] **Step 3: Add the secret values** (`HTP_RUM_INGEST_TOKEN`, `HTP_RUM_QUERY_USER`, `HTP_RUM_QUERY_TOKEN`, `HTP_RUM_SERVICE_KEY`) from SOPS to the API's secret without printing them. Add the plain settings (`HTP_RUM_O2_URL` = the cluster's existing in-cluster O2 address, `HTP_RUM_O2_TLS_NAME`, `HTP_RUM_O2_ORG`, `HTP_PUBLIC_API_URL`) to the manifest. Pin the new image digest. Apply.
+- [ ] **Step 3: Add the secret values** (`HTP_RUM_INGEST_TOKEN`, `HTP_RUM_QUERY_USER`, `HTP_RUM_QUERY_TOKEN`; the API's existing `HTP_SERVICE_TOKEN` is reused) from SOPS to the API's secret without printing them. Add the plain settings (`HTP_RUM_O2_URL` = the cluster's existing in-cluster O2 address, `HTP_RUM_O2_TLS_NAME`, `HTP_RUM_O2_ORG`, `HTP_PUBLIC_API_URL`) to the manifest. Pin the new image digest. Apply.
 - [ ] **Step 4: Verify from inside the cluster** that the API pod reaches O2: the API's log shows no RUM upstream failures after one test batch, and `htp.rum.batches{outcome="forwarded"}` increments at the collector.
 - [ ] **Step 5: Pilot on one website** (proposed: `www.kerryhatcher.com`). Enable RUM in the dashboard's settings. In that zone's Zaraz configuration add a Custom HTML tool containing the snippet, fired by a pageview trigger limited to that hostname (the pattern used for GA4).
 - [ ] **Step 6: Verify end to end.** Load the site in a browser; confirm a `202` from `/rum/i/…`; within two minutes the overview shows the "Real users" pane with at least one view. Submit the site's form once and confirm a `form_start` and a `form_submit` in the Forms table. Run `throw new Error("rum pilot")` in the console and confirm it appears under Recent errors with a stack.

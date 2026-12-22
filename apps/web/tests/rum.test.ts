@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { formatMs, formatRate, loadRum, rumPath, rumRange, vitalRating } from '../shared/utils/rum'
+import { formatMs, formatRate, loadRum, rumPath, rumRange, rumShape, vitalRating } from '../shared/utils/rum'
 
 afterEach(() => { vi.useRealTimers() })
 
@@ -94,5 +94,29 @@ describe('formatting', () => {
     expect(formatRate(0.4146)).toBe('41%')
     expect(formatRate(1.5)).toBe('150%')
     expect(formatRate(null)).toBe('—')
+  })
+})
+
+describe('answers with the wrong shape', () => {
+  const summary = { available: true, views: 1, sessions: 1, errors: 0, vitals: { lcp_ms: null, inp_ms: 1, cls: 0, fcp_ms: null, ttfb_ms: 2 }, daily: [{ date: '2026-12-01', views: 1, lcp_ms: null }] }
+  it('accepts what the API documents', () => {
+    expect(rumShape.summary(summary)).toBe(true)
+    expect(rumShape.pages({ available: true, pages: [{ path: null, views: 2, lcp_ms: 1, inp_ms: null, cls: null }] })).toBe(true)
+    expect(rumShape.forms({ available: true, forms: [{ form: 'a', path: '/', started: 1, submitted: 0, rate: 0 }] })).toBe(true)
+    expect(rumShape.errors({ available: true, groups: [{ message: 'm', count: 1, pages: 1, last_seen: null }], recent: [] })).toBe(true)
+  })
+  it('refuses a partial or mistyped body', () => {
+    for (const bad of [{ available: true }, { ...summary, views: '1' }, { ...summary, vitals: null }, { ...summary, daily: {} }, { ...summary, daily: [{ date: 1, views: 1 }] }, { ...summary, vitals: { ...summary.vitals, cls: 'x' } }]) {
+      expect(rumShape.summary(bad)).toBe(false)
+    }
+    expect(rumShape.pages({ available: true, pages: [{ views: 'many' }] })).toBe(false)
+    expect(rumShape.pages({ available: true })).toBe(false)
+    expect(rumShape.forms({ available: true, forms: [null] })).toBe(false)
+    expect(rumShape.errors({ available: true, groups: [] })).toBe(false)
+    expect(rumShape.errors({ available: true, groups: [{ message: 1, count: 1, pages: 1 }], recent: [] })).toBe(false)
+  })
+  it('hides the pane rather than render a body that fails the check', async () => {
+    expect(await loadRum(async () => ({ available: true }), '/x', { valid: rumShape.summary })).toEqual({ kind: 'hidden' })
+    expect(await loadRum(async () => summary, '/x', { valid: rumShape.summary })).toEqual({ kind: 'ready', data: summary })
   })
 })

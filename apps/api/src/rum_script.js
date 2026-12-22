@@ -3,7 +3,7 @@
    types, and it records no session replay. */
 (function () {
   'use strict';
-  var API = __API__, KEY = __KEY__, WEBSITE = __WEBSITE_ID__, FQDN = __FQDN__, SDK = __SDK__;
+  var API = __API__, KEY = __KEY__, WEBSITE = __WEBSITE_ID__, FQDN = __FQDN__, SDK = __SDK__, SRI = __SRI__;
   if (window.__htpRum) return;
   window.__htpRum = true;
 
@@ -56,6 +56,8 @@
   var script = document.createElement('script');
   script.src = 'https://browsersdk.openobserve.ai/' + SDK + '/openobserve-rum-slim.js';
   script.async = true;
+  script.integrity = SRI;
+  script.crossOrigin = 'anonymous';
   script.onload = start;
   document.head.appendChild(script);
 })();
