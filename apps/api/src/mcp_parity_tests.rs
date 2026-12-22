@@ -485,11 +485,11 @@ async fn event_reads_pass_a_real_producer_state_through_unchanged() {
         } else {
             ("producer_active", json!({"operations_enabled":true}))
         };
+        assert_eq!(value["availability"], code, "not rewritten to unavailable");
         assert_eq!(
-            value["availability"], code,
-            "not rewritten to unavailable"
+            value["producer"], producer,
+            "producer object passes through"
         );
-        assert_eq!(value["producer"], producer, "producer object passes through");
         assert!(value[key].is_array());
     }
 }

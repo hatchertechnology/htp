@@ -23,6 +23,7 @@ mod provider_management;
 mod provider_oauth;
 mod providers;
 mod repositories;
+mod rum_ingest;
 mod s14_worker;
 pub mod search;
 mod seosmith;
@@ -165,6 +166,7 @@ pub fn app_with_capabilities(
         .merge(seosmith_ingest)
         .merge(s14_policy_ingest)
         .merge(form_ingress::router())
+        .merge(rum_ingest::router(rum_ingest::IngestState::from_env()))
         .merge(form_confirmation::router())
         .merge(protected);
 

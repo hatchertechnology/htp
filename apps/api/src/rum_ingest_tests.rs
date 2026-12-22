@@ -1,0 +1,591 @@
+use super::*;
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    http::{HeaderMap, StatusCode},
+    routing::post,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+const KEY: &str = "0123456789abcdef0123456789abcdef";
+const SITE_ID: &str = "7b0d7f0e-5a43-4c57-9a4e-0d1c2b3a4f5e";
+const FORWARD: &str =
+    "/rum/v1/default/rum?o2source=browser&o2-api-key=htp&batch_time=1&o2-request-id=r1";
+
+fn site() -> Site {
+    Site {
+        id: SITE_ID.parse().unwrap(),
+        fqdn: "www.example.com".to_owned(),
+    }
+}
+
+#[test]
+fn origin_matches_apex_and_www() {
+    for (origin, fqdn) in [
+        ("https://www.example.com", "www.example.com"),
+        ("https://example.com", "www.example.com"),
+        ("https://www.example.com", "example.com"),
+        ("https://EXAMPLE.com:443", "example.com"),
+    ] {
+        assert!(origin_allowed(origin, fqdn), "{origin} for {fqdn}");
+    }
+    for origin in [
+        "http://example.com",
+        "https://evil-example.com",
+        "https://example.com.evil.net",
+        "https://a.www.example.com",
+        "https://example.com:8443",
+        "https://example.com/path",
+        "https://user@example.com",
+        "null",
+        "",
+    ] {
+        assert!(!origin_allowed(origin, "example.com"), "{origin}");
+    }
+    assert!(!origin_allowed(
+        "https://www.www.example.com",
+        "www.example.com"
+    ));
+}
+
+#[test]
+fn forward_accepts_only_the_rum_track() {
+    assert!(parse_forward("/rum/v1/default/rum?o2source=browser&batch_time=1").is_some());
+    assert!(parse_forward("/rum/v1/default/rum").is_some());
+    for refused in [
+        "/rum/v1/default/replay",
+        "/rum/v1/default/logs",
+        "/api/default/_search",
+        "//evil/rum/v1/x/rum",
+        "/rum/v1/default/rum/extra",
+        "/rum/v1//rum",
+        "/rum/v1/../rum",
+        "https://evil.example/rum/v1/default/rum",
+        "",
+    ] {
+        assert!(parse_forward(refused).is_none(), "{refused}");
+    }
+}
+
+#[test]
+fn forward_drops_client_keys() {
+    let forward = parse_forward(
+        "/rum/v1/default/rum?o2-api-key=abc&oo-api-key=def&x=1&o2source=browser&_o2.api=fetch&o2-evp-origin=browser&o2-evp-origin-version=0.4.4&o2-request-id=r&batch_time=5",
+    )
+    .unwrap();
+    let names: Vec<&str> = forward
+        .params
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "o2source",
+            "_o2.api",
+            "o2-evp-origin",
+            "o2-evp-origin-version",
+            "o2-request-id",
+            "batch_time"
+        ]
+    );
+}
+
+#[test]
+fn rewrite_overwrites_identity() {
+    let line = json!({
+        "type": "view",
+        "application": {"id": "attacker"},
+        "service": "attacker",
+        "htp_website_id": "attacker",
+        "htp": {"website_id": "attacker"},
+        "HTP-Website-Id": "attacker",
+        "view": {"url": "https://www.example.com/pricing?x=1#top"}
+    })
+    .to_string();
+    let (out, kept) = rewrite_batch(&line, &site(), Some("US"));
+    assert_eq!(kept, 1);
+    let value: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(value["application"]["id"], SITE_ID);
+    assert_eq!(value["htp_website_id"], SITE_ID);
+    assert_eq!(value["service"], "www.example.com");
+    assert_eq!(value["htp_country"], "US");
+    assert_eq!(value["htp_path"], "/pricing");
+    assert!(value.get("htp").is_none());
+    assert!(value.get("HTP-Website-Id").is_none());
+    assert!(!out.contains("attacker"));
+}
+
+#[test]
+fn rewrite_drops_bad_lines() {
+    let body = "{\"type\":\"view\"}\nnot json\n[1,2]\n\n{\"type\":\"error\"}\n";
+    let (out, kept) = rewrite_batch(body, &site(), None);
+    assert_eq!(kept, 2);
+    assert_eq!(out.lines().count(), 2);
+    for line in out.lines() {
+        assert!(serde_json::from_str::<Value>(line).unwrap().is_object());
+    }
+}
+
+#[test]
+fn rewrite_adds_country_only_when_valid() {
+    let with = |country| {
+        let (out, _) = rewrite_batch("{\"type\":\"view\"}", &site(), country);
+        serde_json::from_str::<Value>(&out).unwrap()
+    };
+    assert_eq!(with(Some("US"))["htp_country"], "US");
+    for absent in [
+        Some("XX1"),
+        Some("u"),
+        Some("T1"),
+        Some("XX"),
+        Some("us\n"),
+        None,
+    ] {
+        assert!(with(absent).get("htp_country").is_none(), "{absent:?}");
+    }
+}
+
+#[test]
+fn rewrite_bounds_the_path() {
+    let long = format!("https://www.example.com/{}", "a".repeat(2000));
+    let line = json!({"type": "view", "view": {"url": long}}).to_string();
+    let (out, _) = rewrite_batch(&line, &site(), None);
+    let value: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(value["htp_path"].as_str().unwrap().len(), 512);
+    let (out, _) = rewrite_batch("{\"view\":{\"url\":\"not a url\"}}", &site(), None);
+    assert!(
+        serde_json::from_str::<Value>(&out)
+            .unwrap()
+            .get("htp_path")
+            .is_none()
+    );
+}
+
+#[derive(Clone, Default)]
+struct Fakes {
+    lookups: Arc<AtomicUsize>,
+    batches: Arc<Mutex<Vec<(HashMap<String, String>, HeaderMap, String)>>>,
+    o2_status: Arc<AtomicUsize>,
+}
+
+struct Harness {
+    url: String,
+    fakes: Fakes,
+    http: reqwest::Client,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    (
+        url,
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
+    )
+}
+
+async fn harness() -> Harness {
+    let fakes = Fakes::default();
+    fakes.o2_status.store(202, Ordering::SeqCst);
+    let (o2_url, o2) = serve(
+        Router::new()
+            .route(
+                "/rum/v1/default/rum",
+                post(
+                    |State(fakes): State<Fakes>,
+                     Query(query): Query<HashMap<String, String>>,
+                     headers: HeaderMap,
+                     body: String| async move {
+                        fakes.batches.lock().unwrap().push((query, headers, body));
+                        StatusCode::from_u16(
+                            u16::try_from(fakes.o2_status.load(Ordering::SeqCst)).unwrap(),
+                        )
+                        .unwrap()
+                    },
+                ),
+            )
+            .with_state(fakes.clone()),
+    )
+    .await;
+    let (db_url, db) =
+        serve(
+            Router::new()
+                .route(
+                    "/rest/v1/rpc/rum_site",
+                    post(
+                        |State(fakes): State<Fakes>,
+                         headers: HeaderMap,
+                         Json(args): Json<Value>| async move {
+                            fakes.lookups.fetch_add(1, Ordering::SeqCst);
+                            assert_eq!(headers["authorization"], "Bearer service-fixture");
+                            if args["p_key"] == KEY {
+                                Json(json!([{"id": SITE_ID, "fqdn": "www.example.com"}]))
+                            } else {
+                                Json(json!([]))
+                            }
+                        },
+                    ),
+                )
+                .with_state(fakes.clone()),
+        )
+        .await;
+    let state = IngestState::new(
+        crate::o2::O2Client::for_test(&o2_url),
+        Lookup::new(&db_url, "service-fixture"),
+        "https://api.example.test",
+    );
+    let (url, app) = serve(router_with(state)).await;
+    Harness {
+        url,
+        fakes,
+        http: reqwest::Client::new(),
+        tasks: vec![o2, db, app],
+    }
+}
+
+impl Harness {
+    fn post(
+        &self,
+        key: &str,
+        origin: Option<&str>,
+        body: impl Into<reqwest::Body>,
+    ) -> reqwest::RequestBuilder {
+        let mut request = self
+            .http
+            .post(format!("{}/rum/i/{key}", self.url))
+            .query(&[("o2forward", FORWARD)])
+            .header("content-type", "text/plain;charset=UTF-8")
+            .header("user-agent", "Browser/9")
+            .header("cf-ipcountry", "DE")
+            .header("cf-connecting-ip", "203.0.113.9")
+            .header("x-forwarded-for", "203.0.113.9")
+            .body(body);
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
+        }
+        request
+    }
+    fn batches(&self) -> usize {
+        self.fakes.batches.lock().unwrap().len()
+    }
+}
+
+const ORIGIN: &str = "https://www.example.com";
+const LINE: &str = "{\"type\":\"view\",\"application\":{\"id\":\"client\"},\"view\":{\"url\":\"https://www.example.com/a\"}}";
+
+#[tokio::test]
+async fn unknown_key_is_404() {
+    let h = harness().await;
+    let unknown = "f".repeat(32);
+    assert_eq!(
+        h.post(&unknown, Some(ORIGIN), LINE)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    // A key of the wrong shape is refused without asking the database.
+    let before = h.fakes.lookups.load(Ordering::SeqCst);
+    assert_eq!(
+        h.post("short", Some(ORIGIN), LINE)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    assert_eq!(h.fakes.lookups.load(Ordering::SeqCst), before);
+    assert_eq!(h.batches(), 0);
+}
+
+#[tokio::test]
+async fn missing_origin_is_403() {
+    let h = harness().await;
+    assert_eq!(h.post(KEY, None, LINE).send().await.unwrap().status(), 403);
+    assert_eq!(h.batches(), 0);
+}
+
+#[tokio::test]
+async fn wrong_origin_is_403() {
+    let h = harness().await;
+    let response = h
+        .post(KEY, Some("https://evil.example"), LINE)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+    assert!(
+        response
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
+    assert_eq!(h.batches(), 0);
+}
+
+#[tokio::test]
+async fn body_over_256_kib_is_413() {
+    let h = harness().await;
+    let body = format!(
+        "{{\"type\":\"view\",\"pad\":\"{}\"}}",
+        "a".repeat(256 * 1024)
+    );
+    assert_eq!(
+        h.post(KEY, Some(ORIGIN), body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        413
+    );
+    assert_eq!(h.batches(), 0);
+}
+
+#[tokio::test]
+async fn over_500_lines_is_413() {
+    let h = harness().await;
+    let body = vec!["{\"type\":\"view\"}"; 501].join("\n");
+    assert_eq!(
+        h.post(KEY, Some(ORIGIN), body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        413
+    );
+    let body = vec!["{\"type\":\"view\"}"; 500].join("\n");
+    assert_eq!(
+        h.post(KEY, Some(ORIGIN), body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        202
+    );
+    assert_eq!(h.batches(), 1);
+}
+
+#[tokio::test]
+async fn accepted_batch_is_202_with_cors() {
+    let h = harness().await;
+    let response = h.post(KEY, Some(ORIGIN), LINE).send().await.unwrap();
+    assert_eq!(response.status(), 202);
+    assert_eq!(response.headers()["access-control-allow-origin"], ORIGIN);
+    assert_eq!(response.headers()["vary"], "Origin");
+    assert!(response.text().await.unwrap().is_empty());
+    let batches = h.fakes.batches.lock().unwrap();
+    let (query, headers, body) = &batches[0];
+    let sent: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(sent["application"]["id"], SITE_ID);
+    assert_eq!(sent["htp_website_id"], SITE_ID);
+    assert_eq!(sent["htp_country"], "DE");
+    assert_eq!(sent["htp_path"], "/a");
+    assert_eq!(query["o2-api-key"], "test-rum-token");
+    assert_eq!(query["o2source"], "browser");
+    assert_eq!(query["o2-request-id"], "r1");
+    assert_eq!(headers["user-agent"], "Browser/9");
+    for private in [
+        "x-forwarded-for",
+        "cf-connecting-ip",
+        "forwarded",
+        "origin",
+        "cookie",
+    ] {
+        assert!(headers.get(private).is_none(), "{private}");
+    }
+}
+
+#[tokio::test]
+async fn preflight_is_answered_for_the_site_only() {
+    let h = harness().await;
+    let options = |origin: &'static str| {
+        h.http
+            .request(reqwest::Method::OPTIONS, format!("{}/rum/i/{KEY}", h.url))
+            .header("origin", origin)
+            .header("access-control-request-method", "POST")
+            .send()
+    };
+    let allowed = options(ORIGIN).await.unwrap();
+    assert_eq!(allowed.status(), 204);
+    assert_eq!(allowed.headers()["access-control-allow-origin"], ORIGIN);
+    assert_eq!(allowed.headers()["access-control-allow-methods"], "POST");
+    assert_eq!(allowed.headers()["access-control-max-age"], "600");
+    assert_eq!(options("https://evil.example").await.unwrap().status(), 403);
+}
+
+#[tokio::test]
+async fn other_tracks_are_dropped_with_202() {
+    let h = harness().await;
+    for forward in ["/rum/v1/default/replay?x=1", "/rum/v1/default/logs", ""] {
+        let response = h
+            .http
+            .post(format!("{}/rum/i/{KEY}", h.url))
+            .query(&[("o2forward", forward)])
+            .header("origin", ORIGIN)
+            .body(LINE)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 202, "{forward}");
+    }
+    assert_eq!(h.batches(), 0);
+}
+
+#[tokio::test]
+async fn upstream_failure_is_still_202() {
+    let h = harness().await;
+    h.fakes.o2_status.store(500, Ordering::SeqCst);
+    let response = h.post(KEY, Some(ORIGIN), LINE).send().await.unwrap();
+    assert_eq!(response.status(), 202);
+    assert_eq!(response.headers()["access-control-allow-origin"], ORIGIN);
+}
+
+#[tokio::test]
+async fn open_breaker_skips_upstream() {
+    let h = harness().await;
+    h.fakes.o2_status.store(503, Ordering::SeqCst);
+    for _ in 0..3 {
+        assert_eq!(
+            h.post(KEY, Some(ORIGIN), LINE)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            202
+        );
+    }
+    assert_eq!(h.batches(), 3);
+    assert_eq!(
+        h.post(KEY, Some(ORIGIN), LINE)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        202
+    );
+    assert_eq!(h.batches(), 3);
+}
+
+#[tokio::test]
+async fn rate_limit_drops_with_202() {
+    let h = harness().await;
+    for _ in 0..125 {
+        assert_eq!(
+            h.post(KEY, Some(ORIGIN), LINE)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            202
+        );
+    }
+    let forwarded = h.batches();
+    assert!((120..=122).contains(&forwarded), "{forwarded}");
+}
+
+#[tokio::test]
+async fn lookup_is_cached() {
+    let h = harness().await;
+    for _ in 0..2 {
+        assert_eq!(
+            h.post(KEY, Some(ORIGIN), LINE)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            202
+        );
+    }
+    assert_eq!(h.fakes.lookups.load(Ordering::SeqCst), 1);
+    let unknown = "e".repeat(32);
+    for _ in 0..2 {
+        assert_eq!(
+            h.post(&unknown, Some(ORIGIN), LINE)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+    }
+    assert_eq!(h.fakes.lookups.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_batch_with_no_usable_line_is_not_forwarded() {
+    let h = harness().await;
+    assert_eq!(
+        h.post(KEY, Some(ORIGIN), "not json\n")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        202
+    );
+    assert_eq!(h.batches(), 0);
+}
+
+#[tokio::test]
+async fn feature_off_is_404() {
+    let (url, app) = serve(router(None)).await;
+    let response = reqwest::Client::new()
+        .post(format!("{url}/rum/i/{KEY}"))
+        .header("origin", ORIGIN)
+        .body(LINE)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    app.abort();
+}
+
+#[test]
+fn limits_match_the_design() {
+    assert_eq!(MAX_BODY, 256 * 1024);
+    assert_eq!(MAX_LINES, 500);
+    assert_eq!(BURST, 120.0);
+    assert_eq!(PER_MINUTE, 60.0);
+    assert_eq!(IN_FLIGHT, 64);
+    assert_eq!(LOOKUP_TTL, std::time::Duration::from_secs(60));
+}
+
+#[test]
+fn public_address_must_be_https_or_loopback() {
+    let mcp = "https://api.example.test/mcp/secured";
+    assert_eq!(
+        public_base(None, mcp).as_deref(),
+        Some("https://api.example.test")
+    );
+    assert_eq!(
+        public_base(Some("https://other.example.test/".to_owned()), mcp).as_deref(),
+        Some("https://other.example.test")
+    );
+    assert_eq!(
+        public_base(None, "http://127.0.0.1:3000/mcp/secured").as_deref(),
+        Some("http://127.0.0.1:3000")
+    );
+    assert_eq!(
+        public_base(Some(String::new()), mcp).as_deref(),
+        Some("https://api.example.test")
+    );
+    assert!(public_base(Some("http://api.example.test".to_owned()), mcp).is_none());
+    assert!(public_base(Some("https://api.example.test/path".to_owned()), mcp).is_none());
+    assert!(public_base(Some("nonsense".to_owned()), mcp).is_none());
+}

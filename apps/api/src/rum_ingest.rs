@@ -1,0 +1,431 @@
+//! Public route that takes real user monitoring events from browsers and
+//! passes them to the store.
+//!
+//! The browser knows only a public key that names a website. This module
+//! decides which website an event belongs to, stamps that on every event, and
+//! holds the store's credential. It answers `202` whenever a batch is dropped
+//! for load or because the store is unwell, so browsers do not retry.
+use crate::o2::{O2Client, O2Error};
+use axum::{
+    Router,
+    body::Body,
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::any,
+};
+use opentelemetry::{KeyValue, global, metrics::Counter};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+pub(crate) const MAX_BODY: usize = 256 * 1024;
+pub(crate) const MAX_LINES: usize = 500;
+pub(crate) const BURST: f64 = 120.0;
+pub(crate) const PER_MINUTE: f64 = 60.0;
+pub(crate) const IN_FLIGHT: usize = 64;
+pub(crate) const LOOKUP_TTL: Duration = Duration::from_secs(60);
+const LOOKUP_CAP: usize = 10_000;
+const MAX_PATH: usize = 512;
+const MAX_PARAM: usize = 200;
+/// The only parameters of the browser's request that reach the store.
+const FORWARDED: [&str; 6] = [
+    "o2source",
+    "o2-evp-origin",
+    "o2-evp-origin-version",
+    "o2-request-id",
+    "batch_time",
+    "_o2.api",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct Site {
+    pub id: Uuid,
+    pub fqdn: String,
+}
+
+/// Whether a page at `origin` may send events for the website `fqdn`: the
+/// same host over HTTPS, with or without one leading `www.`.
+pub(crate) fn origin_allowed(origin: &str, fqdn: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(origin) else {
+        return false;
+    };
+    let bare = |host: &str| {
+        host.strip_prefix("www.")
+            .unwrap_or(host)
+            .to_ascii_lowercase()
+    };
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && !origin.trim_end_matches('/').contains('@')
+        && origin.matches('/').count() <= 3
+        && url.host_str().is_some_and(|host| bare(host) == bare(fqdn))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Forward {
+    pub params: Vec<(String, String)>,
+}
+
+/// Reads the path and query the browser's SDK asked to be forwarded. `None`
+/// unless the path is exactly `/rum/v1/<org>/rum`.
+pub(crate) fn parse_forward(o2forward: &str) -> Option<Forward> {
+    let (path, query) = o2forward.split_once('?').unwrap_or((o2forward, ""));
+    let mut parts = path.strip_prefix('/')?.split('/');
+    let fits = parts.next() == Some("rum")
+        && parts.next() == Some("v1")
+        && parts.next().is_some_and(|org| {
+            !org.is_empty()
+                && org
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+        && parts.next() == Some("rum")
+        && parts.next().is_none();
+    fits.then(|| Forward {
+        params: form_urlencoded::parse(query.as_bytes())
+            .filter(|(name, value)| FORWARDED.contains(&name.as_ref()) && value.len() <= MAX_PARAM)
+            .map(|(name, value)| (name.into_owned(), value.into_owned()))
+            .collect(),
+    })
+}
+
+/// Rewrites a batch so every event belongs to `site`. Lines that are not JSON
+/// objects are dropped. Returns the new body and the number of lines kept.
+pub(crate) fn rewrite_batch(body: &str, site: &Site, country: Option<&str>) -> (String, usize) {
+    let id = site.id.to_string();
+    let country = country.filter(|code| {
+        code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()) && *code != "XX"
+    });
+    let mut out = String::with_capacity(body.len() + 256);
+    let mut kept = 0;
+    for line in body.lines() {
+        let Ok(Value::Object(mut event)) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        // The store flattens nested keys with `_`, so `htp`, `htp_x` and
+        // `HTP-x` could all land in a column this module owns.
+        event.retain(|name, _| !name.to_ascii_lowercase().starts_with("htp"));
+        let path = event
+            .get("view")
+            .and_then(|view| view.get("url"))
+            .and_then(Value::as_str)
+            .and_then(|url| reqwest::Url::parse(url).ok())
+            .map(|url| url.path().chars().take(MAX_PATH).collect::<String>());
+        match event.get_mut("application") {
+            Some(Value::Object(application)) => {
+                application.insert("id".to_owned(), json!(id));
+            }
+            _ => {
+                event.insert("application".to_owned(), json!({"id": id}));
+            }
+        }
+        event.insert("service".to_owned(), json!(site.fqdn));
+        event.insert("htp_website_id".to_owned(), json!(id));
+        if let Some(country) = country {
+            event.insert("htp_country".to_owned(), json!(country));
+        }
+        if let Some(path) = path {
+            event.insert("htp_path".to_owned(), json!(path));
+        }
+        if kept > 0 {
+            out.push('\n');
+        }
+        out.push_str(&Value::Object(event).to_string());
+        kept += 1;
+    }
+    (out, kept)
+}
+
+type Cached = HashMap<String, (Instant, Option<Site>)>;
+
+/// Resolves a page tag's key to its website through the data API, as the
+/// service role. Answers, including "no such key", are kept for a minute.
+#[derive(Clone)]
+pub(crate) struct Lookup {
+    client: reqwest::Client,
+    url: String,
+    service_key: String,
+    cache: Arc<Mutex<Cached>>,
+}
+
+impl Lookup {
+    pub(crate) fn new(data_api: &str, service_key: &str) -> Self {
+        Self {
+            client: reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("HTTP client"),
+            url: format!("{}/rest/v1/rpc/rum_site", data_api.trim_end_matches('/')),
+            service_key: service_key.to_owned(),
+            cache: Arc::default(),
+        }
+    }
+
+    /// `None` when the data API or its service key is not configured.
+    pub(crate) fn from_env() -> Option<Self> {
+        let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        Some(Self::new(
+            &var("SUPABASE_URL")?,
+            &var("HTP_RUM_SERVICE_KEY").or_else(|| var("FORMS_SERVICE_KEY"))?,
+        ))
+    }
+
+    /// `Err` when the data API could not be asked; nothing is cached then.
+    pub(crate) async fn site(&self, key: &str) -> Result<Option<Site>, ()> {
+        if key.len() != 32 || !key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Ok(None);
+        }
+        if let Some((at, site)) = self.cached().get(key)
+            && at.elapsed() < LOOKUP_TTL
+        {
+            return Ok(site.clone());
+        }
+        let response = self
+            .client
+            .post(&self.url)
+            .header("apikey", &self.service_key)
+            .bearer_auth(&self.service_key)
+            .json(&json!({"p_key": key}))
+            .send()
+            .await
+            .map_err(|_| ())?;
+        if !response.status().is_success() {
+            return Err(());
+        }
+        let site = response
+            .json::<Vec<Site>>()
+            .await
+            .map_err(|_| ())?
+            .into_iter()
+            .next();
+        let mut cache = self.cached();
+        if cache.len() >= LOOKUP_CAP {
+            cache.clear();
+        }
+        cache.insert(key.to_owned(), (Instant::now(), site.clone()));
+        Ok(site)
+    }
+
+    fn cached(&self) -> std::sync::MutexGuard<'_, Cached> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+struct Bucket {
+    tokens: f64,
+    at: Instant,
+}
+
+#[derive(Clone)]
+pub(crate) struct IngestState {
+    pub(crate) o2: O2Client,
+    pub(crate) lookup: Lookup,
+    pub(crate) api_base: String,
+    buckets: Arc<Mutex<HashMap<String, Bucket>>>,
+    slots: Arc<tokio::sync::Semaphore>,
+}
+
+impl IngestState {
+    pub(crate) fn new(o2: O2Client, lookup: Lookup, api_base: &str) -> Self {
+        Self {
+            o2,
+            lookup,
+            api_base: api_base.trim_end_matches('/').to_owned(),
+            buckets: Arc::default(),
+            slots: Arc::new(tokio::sync::Semaphore::new(IN_FLIGHT)),
+        }
+    }
+
+    /// `None` unless the store, the data API and the API's own public
+    /// address are all configured: the feature is then off.
+    pub(crate) fn from_env() -> Option<Self> {
+        let base = public_base(
+            std::env::var("HTP_PUBLIC_API_URL").ok(),
+            &crate::oauth::resource_url(),
+        )?;
+        Some(Self::new(O2Client::from_env()?, Lookup::from_env()?, &base))
+    }
+
+    /// One token per batch: 60 a minute for each key, with a burst of 120.
+    fn admit(&self, key: &str) -> bool {
+        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        let bucket = buckets.entry(key.to_owned()).or_insert(Bucket {
+            tokens: BURST,
+            at: now,
+        });
+        bucket.tokens = (bucket.tokens
+            + now.duration_since(bucket.at).as_secs_f64() * PER_MINUTE / 60.0)
+            .min(BURST);
+        bucket.at = now;
+        if bucket.tokens < 1.0 {
+            return false;
+        }
+        bucket.tokens -= 1.0;
+        true
+    }
+}
+
+/// The API's own public origin, which page tags are told to call: the
+/// explicit setting, else the origin of the MCP resource URL. HTTPS only,
+/// except on loopback for local stacks.
+pub(crate) fn public_base(explicit: Option<String>, resource_url: &str) -> Option<String> {
+    let raw = explicit
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            reqwest::Url::parse(resource_url)
+                .map(|url| url.origin().ascii_serialization())
+                .unwrap_or_default()
+        });
+    let url = reqwest::Url::parse(&raw).ok()?;
+    let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost"));
+    (url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && (url.scheme() == "https" || (url.scheme() == "http" && local)))
+        .then(|| url.origin().ascii_serialization())
+}
+
+/// The routes, or none at all when the feature is not configured.
+pub(crate) fn router(state: Option<IngestState>) -> Router {
+    state.map_or_else(Router::new, router_with)
+}
+
+pub(crate) fn router_with(state: IngestState) -> Router {
+    Router::new()
+        .route("/rum/i/{key}", any(ingest))
+        .with_state(state)
+}
+
+struct Meters {
+    batches: Counter<u64>,
+    events: Counter<u64>,
+}
+
+fn count(outcome: &'static str, events: usize) {
+    static METERS: std::sync::OnceLock<Meters> = std::sync::OnceLock::new();
+    let meters = METERS.get_or_init(|| {
+        let meter = global::meter("htp-api");
+        Meters {
+            batches: meter
+                .u64_counter("htp.rum.batches")
+                .with_description("Real user monitoring batches received, by outcome")
+                .build(),
+            events: meter
+                .u64_counter("htp.rum.events")
+                .with_description("Real user monitoring events forwarded to the store")
+                .build(),
+        }
+    });
+    meters.batches.add(1, &[KeyValue::new("outcome", outcome)]);
+    if events > 0 {
+        meters.events.add(events as u64, &[]);
+    }
+}
+
+fn done(status: StatusCode, origin: Option<&str>) -> Response {
+    let mut response = status.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    if let Some(origin) = origin.and_then(|origin| HeaderValue::from_str(origin).ok()) {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+    }
+    response
+}
+
+fn dropped(outcome: &'static str, origin: &str) -> Response {
+    count(outcome, 0);
+    done(StatusCode::ACCEPTED, Some(origin))
+}
+
+async fn ingest(
+    State(state): State<IngestState>,
+    Path(key): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    method: Method,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if method != Method::POST && method != Method::OPTIONS {
+        return done(StatusCode::METHOD_NOT_ALLOWED, None);
+    }
+    let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let site = match state.lookup.site(&key).await {
+        Ok(Some(site)) => site,
+        Ok(None) => return done(StatusCode::NOT_FOUND, None),
+        // The browser cannot fix this and should not retry.
+        Err(()) => {
+            count("dropped_lookup", 0);
+            return done(StatusCode::ACCEPTED, None);
+        }
+    };
+    let Some(origin) = text("origin").filter(|origin| origin_allowed(origin, &site.fqdn)) else {
+        return done(StatusCode::FORBIDDEN, None);
+    };
+    if method == Method::OPTIONS {
+        let mut response = done(StatusCode::NO_CONTENT, Some(origin));
+        let headers = response.headers_mut();
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("POST"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("content-type"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static("600"),
+        );
+        return response;
+    }
+    if !state.admit(&key) {
+        return dropped("dropped_rate", origin);
+    }
+    let Some(forward) = query.get("o2forward").and_then(|raw| parse_forward(raw)) else {
+        return dropped("dropped_track", origin);
+    };
+    let Ok(_slot) = state.slots.try_acquire() else {
+        return dropped("dropped_busy", origin);
+    };
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
+        return done(StatusCode::PAYLOAD_TOO_LARGE, Some(origin));
+    };
+    let Ok(body) = std::str::from_utf8(&bytes) else {
+        return dropped("dropped_empty", origin);
+    };
+    if body.lines().filter(|line| !line.is_empty()).count() > MAX_LINES {
+        return done(StatusCode::PAYLOAD_TOO_LARGE, Some(origin));
+    }
+    let (batch, kept) = rewrite_batch(body, &site, text("cf-ipcountry"));
+    if kept == 0 {
+        return dropped("dropped_empty", origin);
+    }
+    let user_agent = text("user-agent").filter(|agent| agent.len() <= 512);
+    match state.o2.ingest(&forward.params, user_agent, batch).await {
+        Ok(()) => count("forwarded", kept),
+        Err(O2Error::Open) => count("dropped_open", 0),
+        Err(error) => {
+            tracing::warn!(reason = error.label(), "RUM batch not stored");
+            count("upstream_failed", 0);
+        }
+    }
+    done(StatusCode::ACCEPTED, Some(origin))
+}
+
+#[cfg(test)]
+#[path = "rum_ingest_tests.rs"]
+mod tests;
