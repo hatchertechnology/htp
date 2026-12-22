@@ -327,6 +327,45 @@ no longer exists.
 3. **Whether added fields survive.** Confirm `htp_website_id` and
    `htp_country` appear as columns after ingest.
 
+## Verified against the running server (2026-12-22)
+
+One real batch from the browser SDK went through a throwaway proxy to the
+running O2 and was read back.
+
+| Question | Answer |
+|---|---|
+| SDK version that works | `0.4.4` (`openobserve-rum-slim.js`), the newest |
+| What the SDK posts to the proxy | `POST <proxy>?o2forward=<encoded>`, body `text/plain;charset=UTF-8`, newline-delimited JSON |
+| Forwarded path | `/rum/v1/<org>/rum` |
+| Forwarded parameters | `o2source`, `o2-api-key`, `o2-evp-origin-version`, `o2-evp-origin`, `o2-request-id`, `batch_time`, `_o2.api` |
+| Key parameter the server accepts | `o2-api-key` (no rename needed) |
+| Ingest success | `202`; a wrong token is refused with `4xx` |
+| Stream | `_rumdata`, queried with `type=logs` |
+| Event type | `type` = `view`, `action`, `error` |
+| Ids | `session_id`, `view_id`, `application_id` |
+| Page | `view_url` (full URL; there is no path column) |
+| Vitals (nanoseconds) | `view_largest_contentful_paint`, `view_interaction_to_next_paint`, `view_first_contentful_paint`, `view_first_byte` |
+| CLS (unitless) | `view_cumulative_layout_shift` |
+| Errors | `error_message`, `error_stack`, `error_source` (`source` or `console`), `error_type`, `error_handling` |
+| Actions | `action_type` (`click`, `custom`), `action_target_name` (the custom action's name) |
+| Custom action context | `context_form`, `context_path` |
+| Browser | `user_agent_user_agent_family`, `user_agent_os_family` |
+| Added fields | `htp_website_id` and `htp_country` are stored as columns |
+| Time | `_timestamp` (microseconds) |
+| Click names | with `defaultPrivacyLevel: "mask"` a click is stored as `Masked Element`; no extra option is needed |
+| Unknown column | HTTP `400`, JSON `code` 20004, message `unknown field ...` |
+| Unknown stream | HTTP `400`, JSON `code` 20002, message `Search stream not found ...` |
+| SQL | subqueries, `approx_percentile_cont`, `count(DISTINCT ...)`, `count(*) FILTER (WHERE ...)` and `date_trunc('day', to_timestamp_micros(_timestamp))` all work |
+
+Two consequences:
+
+- A view is stored as several rows (the SDK re-sends a view as it updates).
+  Reads count `DISTINCT view_id` and take each view's `max` of a vital before
+  the percentile.
+- Because there is no path column, the API adds `htp_path` (the path of the
+  event's `view.url`, at most 512 characters) to every line during the
+  rewrite in ingest step 5. Page tables group on `htp_path`.
+
 ## Left to the builder
 
 - Module layout inside `apps/api/src` (suggested: `rum_ingest.rs`,
