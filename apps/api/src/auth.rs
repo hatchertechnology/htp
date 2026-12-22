@@ -203,6 +203,23 @@ impl SupabaseAuth {
     /// `HTP_SIGNING_KEY_PEM` (or `HTP_SIGNING_KEY_FILE`) and `HTP_SIGNING_KID`.
     #[must_use]
     pub fn from_env() -> Self {
+        Self::build_from_env()
+    }
+
+    /// The process-wide verifier. Every route must use this one when the
+    /// identity provider is configured: a request's token is replaced by a
+    /// token this verifier minted and remembers (see `admit`), so a second
+    /// verifier would refuse it.
+    #[must_use]
+    pub fn shared() -> Self {
+        static SHARED: std::sync::OnceLock<SupabaseAuth> = std::sync::OnceLock::new();
+        if std::env::var_os("HTP_IDENTITY_ISSUER").is_none() {
+            return Self::build_from_env();
+        }
+        SHARED.get_or_init(Self::build_from_env).clone()
+    }
+
+    fn build_from_env() -> Self {
         let Ok(issuer) = std::env::var("HTP_IDENTITY_ISSUER") else {
             // Test fixtures only. The server refuses to start without the
             // identity provider settings (see `main`), and no host is assumed.

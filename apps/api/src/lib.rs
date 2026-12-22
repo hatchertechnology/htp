@@ -33,7 +33,7 @@ use htp_shared::MessageResponse;
 
 /// Build the REST and MCP application.
 pub fn app() -> Router {
-    app_with_auth(auth::SupabaseAuth::from_env())
+    app_with_auth(auth::SupabaseAuth::shared())
 }
 
 /// Build the application with a shared verifier. `SUPABASE_URL` names the data API.
