@@ -49,3 +49,16 @@ describe('where the pieces are mounted', () => {
     expect(read('pages/index.vue')).not.toContain('RumSettings')
   })
 })
+
+describe('what the pilot showed', () => {
+  const read = (name: string) => readFileSync(new URL(`../app/components/${name}`, import.meta.url), 'utf8')
+  it('uses real buttons for the settings actions', () => {
+    const source = read('RumSettings.vue')
+    expect(source.match(/<UButton/g)).toHaveLength(3)
+    expect(source).not.toContain('refresh-control')
+  })
+  it('explains that the usual date range ends yesterday', () => {
+    expect(read('RealUserMonitoring.vue')).toContain('Today’s visits show once the date range includes today.')
+    expect(read('RumSettings.vue')).toContain('choose “Include today” to see them on the first day')
+  })
+})

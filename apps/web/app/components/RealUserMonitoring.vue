@@ -68,7 +68,7 @@ const when = (iso: string | null) => iso ? formatInstant(iso) : '—'
           <div><dt>Sessions</dt><dd>{{ summary.sessions.toLocaleString() }}</dd></div>
           <div><dt>Script errors</dt><dd>{{ summary.errors.toLocaleString() }}</dd></div>
         </dl>
-        <p v-if="!summary.views" class="compact-empty">No visits recorded in this period yet. Check that the tag from Websites is on the site's pages.</p>
+        <p v-if="!summary.views" class="compact-empty">No visits recorded in this period yet. Today’s visits show once the date range includes today. Check that the tag from Websites is on the site's pages.</p>
         <details v-if="summary.daily.length" class="insight-details"><summary>Daily page views and loading time</summary>
           <div class="table-scroll"><table><thead><tr><th>Day (UTC)</th><th>Page views</th><th>LCP</th></tr></thead>
             <tbody><tr v-for="row in summary.daily" :key="row.date ?? ''"><td>{{ row.date ?? '—' }}</td><td>{{ row.views.toLocaleString() }}</td><td>{{ formatMs(row.lcp_ms) }}</td></tr></tbody>
