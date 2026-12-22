@@ -1,6 +1,6 @@
 # Site scans on request and every 48 hours
 
-Date: 2026-12-22. Status: draft for approval. Covers two repositories: `htp`
+Date: 2026-12-22. Status: approved 2026-12-22. Covers two repositories: `htp`
 and `seosmith`. Roadmap: htp#7, htp#27.
 
 Items marked **(call)** are the author's decisions, not the owner's. They can
