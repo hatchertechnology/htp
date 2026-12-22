@@ -215,6 +215,23 @@ test('rum: site lookup is service-only', async () => {
   await rum(person(OWNER_SUBJECT), false)
   assert.deepEqual((await rumSite(service(), key)).body, [])
 })
+test('site scans: simultaneous claims hand out one scan', async () => {
+  const workerToken = 'w'.repeat(64)
+  psql(`insert into public.seosmith_workers (name, token_sha256) values ('check', encode(sha256(convert_to('${workerToken}', 'UTF8')), 'hex'))`)
+  try {
+    const site = psql(`select id from public.websites where fqdn = 'mine.example.com'`)
+    const requested = await call('/rpc/request_site_scan', person(OWNER_SUBJECT), { method: 'POST', body: JSON.stringify({ p_website_id: site }) })
+    assert.equal(requested.body?.outcome, 'created', JSON.stringify(requested))
+    const claims = await Promise.all(Array.from({ length: 8 }, () => call('/rpc/claim_site_scan', service(), { method: 'POST', body: JSON.stringify({ p_token: workerToken }) })))
+    for (const claimed of claims) assert.equal(claimed.status, 200, JSON.stringify(claimed.body))
+    const handedOut = claims.filter(claimed => claimed.body !== null)
+    assert.equal(handedOut.length, 1, JSON.stringify(claims))
+    assert.equal(handedOut[0].body.request_id, requested.body.scan.active.id)
+    assert.equal(psql(`select count(*) from public.site_scans where state = 'running'`), '1')
+  } finally {
+    psql(`delete from public.site_scans; delete from public.seosmith_workers where name = 'check'`)
+  }
+})
 test('migrate.sh applies nothing on a second run', () => {
   const result = spawnSync(new URL('./migrate.sh', import.meta.url).pathname, [], { encoding: 'utf8', env: { ...process.env, PSQL: process.env.HTP_STACK_PSQL } })
   assert.equal(result.status, 0, result.stderr)
