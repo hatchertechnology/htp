@@ -105,6 +105,7 @@ check_api() {
   env BIND_ADDR="127.0.0.1:$api_port" \
     HTP_IDENTITY_ISSUER="https://idp.fixture.test" \
     HTP_IDENTITY_JWKS_URL="http://127.0.0.1:$gw_port/fixture-idp/keys" \
+    HTP_IDENTITY_ROLE_CLAIM="urn:fixture:project:roles" HTP_IDENTITY_ROLE=user \
     HTP_IDENTITY_AUDIENCE="$audience" HTP_DATA_URL="http://127.0.0.1:$gw_port" \
     HTP_SERVICE_TOKEN="$(cat "$state/service-token.txt")" \
     SUPABASE_URL="http://127.0.0.1:$gw_port" SUPABASE_PUBLISHABLE_KEY=unused \
@@ -112,6 +113,11 @@ check_api() {
     "$bin" >"$state/api.log" 2>&1 &
   local api_pid=$! rc=0
   for _ in $(seq 30); do curl -fsS "http://127.0.0.1:$api_port/" >/dev/null 2>&1 && break; sleep 0.5; done
+  podman exec -i "$pod-db" psql -U postgres -X -q -v ON_ERROR_STOP=1 <<'SQL'
+insert into auth.identity_requirements (issuer, role_claim, role)
+  values ('https://idp.fixture.test', 'urn:fixture:project:roles', 'user')
+  on conflict (issuer) do update set role_claim = excluded.role_claim, role = excluded.role;
+SQL
   HTP_STACK_STATE="$state" HTP_STACK_URL="http://127.0.0.1:$gw_port" HTP_STACK_API="http://127.0.0.1:$api_port" \
     HTP_STACK_PSQL="podman exec -i $pod-db psql -U postgres" \
     node --test "$root/scripts/platform/api.test.mjs" || rc=$?

@@ -23,7 +23,8 @@ function token(signer, claims, privateKey = key(signer)) {
   const body = `${b64({ alg: 'RS256', typ: 'JWT', kid: `local-${signer}` })}.${b64({ aud: ['some-client', audience], iat: now, nbf: now - 5, exp: now + 300, ...claims })}`
   return `${body}.${rsaSign('RSA-SHA256', Buffer.from(body), privateKey).toString('base64url')}`
 }
-const person = (subject, extra = {}) => token('idp', { iss: IDP, sub: subject, ...extra })
+const ROLE_CLAIM = 'urn:fixture:project:roles'
+const person = (subject, extra = {}) => token('idp', { iss: IDP, sub: subject, [ROLE_CLAIM]: { user: {} }, ...extra })
 const service = (extra = {}) => token('htp', { iss: 'htp', htp_role: 'service_role', ...extra })
 function psql(sql) {
   const result = spawnSync(psqlCommand[0], [...psqlCommand.slice(1), '-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1'], { input: sql, encoding: 'utf8' })
@@ -40,6 +41,7 @@ async function reload(kind) { psql(`notify pgrst, 'reload ${kind}'`); await slee
 
 before(async () => {
   psql(`
+    insert into auth.identity_requirements (issuer, role_claim, role) values ('${IDP}', '${ROLE_CLAIM}', 'user') on conflict (issuer) do update set role_claim = excluded.role_claim, role = excluded.role;
     insert into auth.users (id, issuer, subject) values ('${OWNER}', '${IDP}', '${OWNER_SUBJECT}'), ('${OTHER}', '${IDP}', '${OTHER_SUBJECT}') on conflict do nothing;
     insert into public.websites (owner_id, fqdn) values ('${OWNER}', 'mine.example.com'), ('${OTHER}', 'theirs.example.com') on conflict do nothing;
     create or replace function public.platform_check_identity() returns jsonb language sql stable as
@@ -59,6 +61,22 @@ test('a person with an HTP account is authenticated as their HTP user id', async
   // Reads run in a read-only transaction; the mapping must not need a write.
   const sites = await call('/websites?select=fqdn', person(OWNER_SUBJECT))
   assert.deepEqual(sites, { status: 200, body: [{ fqdn: 'mine.example.com' }] })
+})
+
+test('a user token signed by HTP acts as that user and nobody else', async () => {
+  // The API mints these for callers whose provider token is opaque (agents).
+  const minted = token('htp', { iss: 'htp', htp_role: 'authenticated', sub: OWNER })
+  assert.deepEqual((await identity(minted)).body, { role: 'authenticated', uid: OWNER, anonymous: 'false' })
+  assert.deepEqual(await call('/websites?select=fqdn', minted), { status: 200, body: [{ fqdn: 'mine.example.com' }] })
+  // The same claims signed by the identity provider's key name no role and no account.
+  const forged = token('idp', { iss: 'htp', htp_role: 'authenticated', sub: OWNER })
+  const refused = async bearer => assert.ok([401, 403].includes((await identity(bearer)).status))
+  assert.ok([401, 403].includes((await call('/websites?select=fqdn', forged)).status))
+  await refused(forged)
+  await refused(token('idp', { iss: 'htp', htp_role: 'service_role' }))
+  await refused(token('idp', { iss: 'htp', sub: OWNER }))
+  // Naming HTP's key id while signing with the provider's key fails signature verification.
+  assert.equal((await identity(token('htp', { iss: 'htp', htp_role: 'service_role' }, key('idp')))).status, 401)
 })
 
 test('ownership rules apply to the mapped user', async () => {
@@ -135,6 +153,16 @@ test('the provider key set is refused from other callers and when it is unsafe',
     { keys: provider },
   ]
   for (const keys of unsafe) assert.equal((await call('/rpc/platform_set_identity_keys', service(), { method: 'POST', body: JSON.stringify({ p_keys: keys }) })).status, 400)
+  assert.equal((await identity(person(OWNER_SUBJECT))).body.uid, OWNER)
+})
+
+test('an account whose token lacks the granted role is treated as signed out', async () => {
+  // The provider adds the audience for any client that asks; only the role shows a grant.
+  for (const roles of [undefined, {}, { other: {} }, ['user'], 'user']) {
+    const bearer = person(OWNER_SUBJECT, { [ROLE_CLAIM]: roles })
+    assert.deepEqual((await identity(bearer)).body, { role: 'anon', uid: null, anonymous: 'false' }, String(JSON.stringify(roles)))
+    assert.equal((await call('/websites?select=fqdn', bearer)).status, 401)
+  }
   assert.equal((await identity(person(OWNER_SUBJECT))).body.uid, OWNER)
 })
 

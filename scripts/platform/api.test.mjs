@@ -11,13 +11,13 @@ const state = process.env.HTP_STACK_STATE, api = process.env.HTP_STACK_API, data
 const psqlCommand = process.env.HTP_STACK_PSQL.split(' ')
 const audience = readFileSync(join(state, 'audience.txt'), 'utf8')
 const idp = createPrivateKey(readFileSync(join(state, 'idp-key.pem')))
-const ISSUER = 'https://idp.fixture.test'
+const ISSUER = 'https://idp.fixture.test', ROLE_CLAIM = 'urn:fixture:project:roles'
 const subject = `40496${Date.now()}`, fqdn = `signin-${Date.now()}.example.com`
 
 const b64 = value => Buffer.from(JSON.stringify(value)).toString('base64url')
 function token(claims = {}) {
   const now = Math.floor(Date.now() / 1000)
-  const body = `${b64({ alg: 'RS256', typ: 'JWT', kid: 'local-idp' })}.${b64({ iss: ISSUER, sub: subject, aud: ['some-client', audience], iat: now, exp: now + 300, ...claims })}`
+  const body = `${b64({ alg: 'RS256', typ: 'JWT', kid: 'local-idp' })}.${b64({ iss: ISSUER, sub: subject, aud: ['some-client', audience], iat: now, exp: now + 300, [ROLE_CLAIM]: { user: {} }, ...claims })}`
   return `${body}.${rsaSign('RSA-SHA256', Buffer.from(body), idp).toString('base64url')}`
 }
 function psql(sql) {
@@ -39,6 +39,12 @@ test('tokens for another audience or issuer are refused by the API', async () =>
   for (const claims of [{ aud: ['some-client'] }, { iss: 'https://other-idp.example' }, { exp: Math.floor(Date.now() / 1000) - 60 }]) {
     assert.equal((await fetch(`${api}/secured`, { headers: bearer(token(claims)) })).status, 401)
   }
+})
+
+test('a person without the granted role is refused and gets no account', async () => {
+  const response = await fetch(`${api}/secured`, { headers: bearer(token({ [ROLE_CLAIM]: undefined })) })
+  assert.equal(response.status, 403)
+  assert.equal(psql(`select count(*) from auth.users where subject = '${subject}'`), '0')
 })
 
 test('first sign-in creates the account; the API and data API see the same owner', async () => {

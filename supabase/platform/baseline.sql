@@ -53,12 +53,31 @@ $$;
 -- A token signed by HTP's own key (issuer `htp`) carries `htp_role`; its
 -- subject, when it is a uuid, is used directly. Any other token is looked up by
 -- issuer and subject.
+create table if not exists auth.identity_requirements (
+  issuer text primary key,
+  role_claim text not null check (role_claim <> ''),
+  role text not null check (role <> '')
+);
+revoke all on auth.identity_requirements from public, anon, authenticated, service_role;
+
 create or replace function auth.uid() returns uuid language sql stable security definer
 set search_path = '' as $$
   select case
     when c->>'iss' = 'htp' then
       case when c->>'sub' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (c->>'sub')::uuid end
-    else (select u.id from auth.users u where u.issuer = c->>'iss' and u.subject = c->>'sub')
+    else (
+      select u.id from auth.users u
+      where u.issuer = c->>'iss' and u.subject = c->>'sub'
+        -- The provider adds any project a client asks for to the audience, so a
+        -- verified token is not proof of access. When the issuer has a role
+        -- requirement, the token must carry that role (an administrator grants
+        -- it to a person, and removing the grant ends access).
+        and not exists (
+          select from auth.identity_requirements r
+          where r.issuer = c->>'iss'
+            and not coalesce(jsonb_typeof(c->r.role_claim) = 'object' and (c->r.role_claim) ? r.role, false)
+        )
+    )
   end
   from (select auth.raw_claims() as c) claims
 $$;
@@ -86,6 +105,11 @@ declare c jsonb := auth.raw_claims();
 begin
   if c ? 'htp_role' and c->>'iss' is distinct from 'htp' then
     raise insufficient_privilege using message = 'role claim from an untrusted issuer';
+  end if;
+  -- The issuer is only a claim: whoever holds any trusted key can write 'htp'
+  -- there. A token that speaks as HTP must be signed with one of HTP's own keys.
+  if c->>'iss' = 'htp' and not auth.signed_with_own_key() then
+    raise insufficient_privilege using message = 'issuer claim does not match the signing key';
   end if;
   if current_user = 'anon' and not (c ? 'htp_role') and auth.uid() is not null then
     set local role authenticated;
@@ -118,6 +142,26 @@ create table if not exists platform.migrations (
   applied_at timestamptz not null default now()
 );
 revoke all on schema platform from public;
+
+-- True when the request's token names one of HTP's own keys in its header.
+-- PostgREST has already verified the signature with the key of that id, so
+-- this ties the token to HTP's key and not merely to some trusted key.
+-- Defined before the table it reads; plpgsql resolves the name when it runs.
+create or replace function auth.signed_with_own_key() returns boolean
+language plpgsql stable security definer set search_path = '' as $$
+declare bearer text; head text; token_kid text;
+begin
+  bearer := current_setting('request.headers', true)::jsonb->>'authorization';
+  if bearer is null or bearer !~* '^bearer [A-Za-z0-9_-]+[.]' then return false; end if;
+  head := split_part(substr(bearer, 8), '.', 1);
+  head := translate(head, '-_', '+/') || repeat('=', (4 - length(head) % 4) % 4);
+  token_kid := convert_from(decode(head, 'base64'), 'utf8')::jsonb->>'kid';
+  return exists (select from platform.signing_keys s where s.kid = token_kid);
+exception when others then
+  return false;
+end $$;
+revoke all on function auth.signed_with_own_key() from public;
+grant execute on function auth.signed_with_own_key() to anon, authenticated, service_role;
 
 -- Signing keys the data API trusts.
 -- PostgREST reads them through platform.pre_config (its db-pre-config
