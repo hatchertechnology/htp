@@ -38,8 +38,8 @@ static artifact; the real exchange stays a Fly/Nitro route and is verified by
 the integration gate, not this build.
 
 The hostname cutover below was completed on 2026-11-25, and the Nitro Fly web
-app `htp-web-kerry-hatcher` was then retired. `HTP_WEB_MANAGEMENT_HOST` now
-accepts only `htp.hatchtech.dev`. The steps are kept as a historical record.
+app `htp-web-kerry-hatcher` was then retired. The API's web management bridge and its
+`HTP_WEB_MANAGEMENT_HOST` setting were later removed (#138). The steps are kept as a historical record.
 Routine dashboard releases only rebuild and deploy the static assets (step 3's
 `wrangler deploy`) and run the checks in step 4.
 

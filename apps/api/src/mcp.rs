@@ -582,8 +582,7 @@ struct InspectUrlInput {
     url: String,
 }
 
-// Shared REST/MCP owner operation. The target is always Nitro's original proxy,
-// never the owner adapter or the raw API route.
+// Shared REST/MCP owner operation, served by native provider management.
 pub(crate) async fn owner_inspection_call(
     headers: &axum::http::HeaderMap,
     website_id: uuid::Uuid,
@@ -602,43 +601,30 @@ pub(crate) async fn owner_inspection_call(
             crate::provider_management::inspect(headers, website_id, site_url, url).await,
         );
     }
-    web_management_call(
-        headers,
-        reqwest::Method::POST,
-        &format!("/api/websites/{website_id}/search/inspect"),
-        Some(serde_json::json!({"site_url": site_url, "url": url})),
-    )
-    .await
+    provider_disabled_result(headers)
 }
 
-// These operations reuse the HTP web server, which owns encrypted provider grants.
-// The destination is one fixed origin and redirects are disabled.
-// No browser cookies or caller-supplied provider credentials are forwarded.
-pub(crate) async fn web_management_call(
+// Provider operations run only through native provider management. While its
+// rollout flag is off they fail here: no request leaves the API and the owner's
+// bearer token is never forwarded anywhere.
+pub(crate) async fn provider_connection_call(
     headers: &axum::http::HeaderMap,
-    method: reqwest::Method,
-    path: &str,
-    body: Option<serde_json::Value>,
+    provider: &str,
+    disconnect: bool,
 ) -> CallToolResult {
-    if crate::provider_management::enabled() {
-        let name = match path {
-            "/api/google/connection" => Some("google"),
-            "/api/bing/connection" => Some("bing"),
-            _ => None,
-        };
-        if let Some(name) = name {
-            return native_provider_result(
-                crate::provider_management::connection(
-                    headers,
-                    name,
-                    method == reqwest::Method::DELETE,
-                )
-                .await,
-            );
-        }
+    if !crate::provider_management::enabled() {
+        return provider_disabled_result(headers);
     }
-    let selector = std::env::var_os("HTP_WEB_MANAGEMENT_HOST");
-    web_management_call_with_selector(selector.as_deref(), headers, method, path, body).await
+    native_provider_result(
+        crate::provider_management::connection(headers, provider, disconnect).await,
+    )
+}
+
+fn provider_disabled_result(headers: &axum::http::HeaderMap) -> CallToolResult {
+    if !headers.contains_key(axum::http::header::AUTHORIZATION) {
+        return saved_tool_result(Err(crate::websites::WebsiteError::Unauthorized));
+    }
+    native_provider_result(Err(503))
 }
 
 fn native_provider_result(result: Result<serde_json::Value, u16>) -> CallToolResult {
@@ -671,88 +657,6 @@ fn native_provider_result(result: Result<serde_json::Value, u16>) -> CallToolRes
             result
         }
     }
-}
-
-// Exact host selectors only: never interpret configuration as a URL or use request headers.
-fn web_management_origin(selector: Option<&std::ffi::OsStr>) -> Result<&'static str, ()> {
-    match selector.map(std::ffi::OsStr::to_str) {
-        None | Some(Some("htp.hatchtech.dev")) => Ok("https://htp.hatchtech.dev"),
-        _ => Err(()),
-    }
-}
-
-async fn web_management_call_with_selector(
-    selector: Option<&std::ffi::OsStr>,
-    headers: &axum::http::HeaderMap,
-    method: reqwest::Method,
-    path: &str,
-    body: Option<serde_json::Value>,
-) -> CallToolResult {
-    let Ok(origin) = web_management_origin(selector) else {
-        return saved_tool_result(Err(crate::websites::WebsiteError::Unavailable));
-    };
-    web_management_request(origin, headers, method, path, body).await
-}
-
-pub(crate) async fn web_management_request(
-    origin: &str,
-    headers: &axum::http::HeaderMap,
-    method: reqwest::Method,
-    path: &str,
-    body: Option<serde_json::Value>,
-) -> CallToolResult {
-    let Some(authorization) = headers.get(axum::http::header::AUTHORIZATION) else {
-        return saved_tool_result(Err(crate::websites::WebsiteError::Unauthorized));
-    };
-    let Ok(client) = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(45))
-        .build()
-    else {
-        return saved_tool_result(Err(crate::websites::WebsiteError::Unavailable));
-    };
-    let mut request = client
-        .request(method, format!("{origin}{path}"))
-        .header(axum::http::header::AUTHORIZATION, authorization);
-    if let Some(body) = body {
-        request = request.json(&body);
-    }
-    let Ok(response) = request.send().await else {
-        return saved_tool_result(Err(crate::websites::WebsiteError::Unavailable));
-    };
-    let status = response.status();
-    if !status.is_success() {
-        let (code, message) = match status.as_u16() {
-            400 | 422 => (
-                "invalid_request",
-                "Check the website, Search Console property and URL.",
-            ),
-            401 => (
-                "authorization_required",
-                "Sign in or reconnect the provider through HTP Connections.",
-            ),
-            403 | 404 => (
-                "access_denied",
-                "Website or provider resource not found or inaccessible.",
-            ),
-            429 => ("quota_exceeded", "Provider quota exceeded. Retry later."),
-            _ => (
-                "provider_unavailable",
-                "HTP provider operation unavailable. Check Connections and retry later.",
-            ),
-        };
-        let mut result = CallToolResult::structured(
-            serde_json::json!({"code":code,"error":message,"status":status.as_u16()}),
-        );
-        result.is_error = Some(true);
-        return result;
-    }
-    saved_tool_result(
-        response
-            .json::<serde_json::Value>()
-            .await
-            .map_err(|_| crate::websites::WebsiteError::Unavailable),
-    )
 }
 
 fn lifecycle_result(
@@ -830,13 +734,7 @@ impl WebsiteMcp {
             axum::http::request::Parts,
         >,
     ) -> CallToolResult {
-        web_management_call(
-            &parts.headers,
-            reqwest::Method::GET,
-            &format!("/api/{}/connection", input.provider.name()),
-            None,
-        )
-        .await
+        provider_connection_call(&parts.headers, input.provider.name(), false).await
     }
     #[tool(
         description = "Disconnect Google or Bing account-wide, stopping background collection on every device while retaining saved evidence. Use only for a requested provider disconnection. Reconnection requires OAuth consent.",
@@ -853,13 +751,7 @@ impl WebsiteMcp {
             axum::http::request::Parts,
         >,
     ) -> CallToolResult {
-        web_management_call(
-            &parts.headers,
-            reqwest::Method::DELETE,
-            &format!("/api/{}/connection", input.provider.name()),
-            None,
-        )
-        .await
+        provider_connection_call(&parts.headers, input.provider.name(), true).await
     }
     #[tool(
         description = "Read Google indexed-version URL inspection for a URL on an owned website within its Search Console property. Uses the existing server-side Google grant. Does not launch a live crawl or request indexing.",
@@ -1853,11 +1745,7 @@ pub(crate) async fn forms_result(response: axum::response::Response) -> CallTool
 #[cfg(test)]
 mod management_tests {
     use super::*;
-    use axum::{
-        Json, Router,
-        http::{HeaderMap, Method, StatusCode},
-        routing::any,
-    };
+    use axum::{Json, Router, http::HeaderMap, routing::any};
 
     #[tokio::test]
     async fn audit_inline_retains_small_fields_and_explicitly_requires_export_for_large() {
@@ -1958,145 +1846,33 @@ mod management_tests {
         );
     }
 
-    #[test]
-    fn web_management_selector_accepts_only_exact_trusted_hosts() {
-        use std::ffi::OsStr;
-        assert_eq!(web_management_origin(None), Ok("https://htp.hatchtech.dev"));
-        assert_eq!(
-            web_management_origin(Some(OsStr::new("htp.hatchtech.dev"))),
-            Ok("https://htp.hatchtech.dev")
-        );
-        for invalid in [
-            "",
-            "dashboard",
-            "fly",
-            "https://htp.hatchtech.dev",
-            // Retired Nitro Fly dashboard host; the app no longer exists.
-            "htp-web-kerry-hatcher.fly.dev",
-            "http://htp-web-kerry-hatcher.fly.dev",
-            "HTP.HATCHTECH.DEV",
-            " htp.hatchtech.dev",
-            "htp.hatchtech.dev ",
-            "htp.hatchtech.dev/",
-            "htp.hatchtech.dev:443",
-            "htp.hatchtech.dev.evil.example",
-            "htp.hatchtech.dev@evil.example",
-            "htp.hatchtech.dev?host=evil.example",
-            "127.0.0.1",
-            "https://evil.example",
-        ] {
-            assert!(
-                web_management_origin(Some(OsStr::new(invalid))).is_err(),
-                "{invalid}"
-            );
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            assert!(web_management_origin(Some(OsStr::from_bytes(b"\xff"))).is_err());
-        }
-    }
-
+    // HTP_ROLLOUT_PROVIDER_OAUTH is unset under test, so these exercise the held path.
     #[tokio::test]
-    async fn invalid_web_management_selector_fails_before_bearer_request() {
+    async fn held_provider_operations_fail_locally_without_any_outbound_request() {
         let mut headers = HeaderMap::new();
         headers.insert("authorization", "Bearer owner-token".parse().unwrap());
-        headers.insert("host", "htp-api-kerry-hatcher.fly.dev".parse().unwrap());
-        headers.insert("origin", "https://htp.hatchtech.dev".parse().unwrap());
-        let result = web_management_call_with_selector(
-            Some(std::ffi::OsStr::new("https://127.0.0.1:1")),
+        let inspection = owner_inspection_call(
             &headers,
-            Method::GET,
-            "/api/google/connection",
-            None,
+            uuid::Uuid::from_u128(1),
+            "sc-domain:example.com".into(),
+            "https://example.com/".into(),
         )
         .await;
-        assert_eq!(result.is_error, Some(true));
-        assert_eq!(
-            result.structured_content.unwrap()["code"],
-            "data_unavailable"
-        );
-    }
-
-    #[tokio::test]
-    async fn provider_bridge_forwards_only_identity_and_never_follows_redirects() {
-        let app = Router::new().route(
-            "/{*path}",
-            any(
-                |method: Method,
-                 axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
-                 headers: HeaderMap,
-                 body: axum::body::Bytes| async move {
-                    assert_eq!(headers["authorization"], "Bearer owner-token");
-                    assert!(!headers.contains_key("cookie"));
-                    assert!(!headers.contains_key("x-google-access-token"));
-                    if uri.path() == "/api/google/connection" {
-                        assert!(matches!(method, Method::GET | Method::DELETE));
-                        return (
-                            StatusCode::OK,
-                            HeaderMap::new(),
-                            Json(serde_json::json!({"connected":method == Method::GET})),
-                        );
-                    }
-                    if uri.path().ends_with("/search/inspect") {
-                        assert_eq!(method, Method::POST);
-                        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                        assert_eq!(body, serde_json::json!({"site_url":"sc-domain:example.com","url":"https://example.com/"}));
-                        return (
-                            StatusCode::OK,
-                            HeaderMap::new(),
-                            Json(serde_json::json!({"inspectionResult":{"verdict":"PASS"}})),
-                        );
-                    }
-                    let mut headers = HeaderMap::new();
-                    headers.insert("location", "http://127.0.0.1:1/leak".parse().unwrap());
-                    (
-                        StatusCode::FOUND,
-                        headers,
-                        Json(serde_json::json!({"error":"PRIVATE UPSTREAM DETAIL"})),
-                    )
-                },
-            ),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let mut headers = HeaderMap::new();
-        headers.insert("authorization", "Bearer owner-token".parse().unwrap());
-        headers.insert("cookie", "private-cookie".parse().unwrap());
-        headers.insert(
-            "x-google-access-token",
-            "private-provider-token".parse().unwrap(),
-        );
-        for method in [Method::GET, Method::DELETE] {
-            let result = web_management_request(
-                &origin,
-                &headers,
-                method.clone(),
-                "/api/google/connection",
-                None,
-            )
-            .await;
-            assert_ne!(result.is_error, Some(true));
-            assert_eq!(
-                result.structured_content.unwrap()["connected"],
-                method == Method::GET
-            );
+        for result in [
+            provider_connection_call(&headers, "google", false).await,
+            provider_connection_call(&headers, "bing", true).await,
+            inspection,
+        ] {
+            assert_eq!(result.is_error, Some(true));
+            let value = result.structured_content.unwrap();
+            assert_eq!(value["code"], "provider_unavailable");
+            assert_eq!(value["status"], 503);
         }
-        let result = web_management_request(&origin, &headers, Method::POST,
-            "/api/websites/00000000-0000-0000-0000-000000000001/search/inspect",
-            Some(serde_json::json!({"site_url":"sc-domain:example.com","url":"https://example.com/"}))).await;
-        assert_ne!(result.is_error, Some(true));
-        let result =
-            web_management_request(&origin, &headers, Method::GET, "/redirect", None).await;
-        assert_eq!(result.is_error, Some(true));
-        assert_eq!(result.structured_content.as_ref().unwrap()["status"], 302);
-        assert!(
-            !serde_json::to_string(&result)
-                .unwrap()
-                .contains("PRIVATE UPSTREAM DETAIL")
+        let anonymous = provider_connection_call(&HeaderMap::new(), "google", false).await;
+        assert_eq!(
+            anonymous.structured_content.unwrap()["code"],
+            "unauthorized"
         );
-        server.abort();
     }
 }
 

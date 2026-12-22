@@ -21,7 +21,7 @@ async function connect() {
 }
 async function disconnect() {
   busy.value = true; error.value = ''
-  try { await workspace.request('/api/google/connection', { method: 'DELETE' }); await workspace.checkGoogle() }
+  try { await workspace.disconnectProvider('google') }
   catch (cause) { error.value = failureMessage(cause) }
   finally { busy.value = false }
 }
