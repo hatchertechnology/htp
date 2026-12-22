@@ -32,6 +32,19 @@ function log(event: string, fields: Record<string, unknown>) {
   console.log(JSON.stringify({ at: new Date().toISOString(), event, ...fields }));
 }
 
+// A job that keeps failing the same way is logged once, then hourly, and once
+// more when it recovers. A function that is switched off answers 503 every
+// minute; that must not bury other events.
+const lastOutcome = new Map<string, { outcome: string; loggedAt: number }>();
+function report(job: string, outcome: string, ms: number) {
+  const previous = lastOutcome.get(job);
+  const changed = previous?.outcome !== outcome;
+  if (!changed && Date.now() - previous!.loggedAt < 3_600_000) return;
+  if (outcome === "ok" && !previous) { lastOutcome.set(job, { outcome, loggedAt: Date.now() }); return; }
+  lastOutcome.set(job, { outcome, loggedAt: Date.now() });
+  log(outcome === "ok" ? "job_recovered" : "job_failed", { job, outcome, ms });
+}
+
 async function runJob(job: Job) {
   const started = Date.now();
   try {
@@ -42,9 +55,9 @@ async function runJob(job: Job) {
       signal: AbortSignal.timeout(job.timeoutMs),
     });
     await response.body?.cancel();
-    if (!response.ok) log("job_failed", { job: job.name, status: response.status, ms: Date.now() - started });
+    report(job.name, response.ok ? "ok" : `status_${response.status}`, Date.now() - started);
   } catch (error) {
-    log("job_failed", { job: job.name, error: (error as Error).name, ms: Date.now() - started });
+    report(job.name, (error as Error).name, Date.now() - started);
   }
 }
 
