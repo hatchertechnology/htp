@@ -36,11 +36,16 @@ it('treats a protected path with one trailing slash as protected', async () => {
 })
 
 it('lets public routes through without awaiting the session', async () => {
-  for (const path of ['/forms/confirm', '/oauth/consent', '/auth/google/callback', '/auth/bing/callback']) {
+  for (const path of ['/forms/confirm', '/auth/callback', '/auth/callback/', '/auth/google/callback', '/auth/bing/callback']) {
     await middleware({ path, fullPath: path, query: {} })
   }
   expect(control.calls).toBe(0)
   expect(control.navigations).toEqual([])
+})
+
+it('no longer treats the retired consent page as public', async () => {
+  await middleware({ path: '/oauth/consent', fullPath: '/oauth/consent', query: {} })
+  expect(control.navigations).toEqual([{ to: { path: '/sign-in', query: { redirect: '/oauth/consent' } }, options: { replace: true } }])
 })
 
 it('lets a signed-in visitor continue on a protected page', async () => {

@@ -30,9 +30,18 @@ served with `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and
 `routeRules['/sign-in/**']` block in `nuxt.config.ts`); keep those headers when
 changing either file.
 
-`/oauth/consent` and `/forms/confirm` must stay public: consent is how MCP
-agents are approved signed out, and the confirmation link carries its token in
-the URL hash, which a redirect would drop. The auth callback paths
+Sign-in itself happens at the identity provider (`https://id.hatchtech.dev`,
+OpenID Connect with PKCE). The page only has a "Sign in" button; the provider
+returns to `/auth/callback`, a generated page that completes the exchange in
+the browser and then goes to the validated return path carried in the sign-in
+state. `https://htp.hatchtech.dev/auth/callback` is the redirect URI registered
+at the provider. `/auth/*` is served `no-store`, `no-referrer` and `noindex`.
+Accounts are by invitation; agents are authorised and revoked in the account
+page at the provider.
+
+`/auth/callback` and `/forms/confirm` must stay public: the callback is reached
+signed out by definition, and the confirmation link carries its token in
+the URL hash, which a redirect would drop. The provider callback paths
 (`/auth/google/callback`, `/auth/bing/callback`) serve the SPA shell in the
 static artifact; the real exchange stays a Fly/Nitro route and is verified by
 the integration gate, not this build.
@@ -55,7 +64,7 @@ Routine dashboard releases only rebuild and deploy the static assets (step 3's
    The deployment attaches the custom domain. A dry run checks the asset
    package. Domain ownership and certificate readiness are checked at cutover.
 4. Verify HTTPS and the exact deployed assets at the production hostname.
-   Check the signed-in workspace, page sampling, provider status and consent.
+   Check sign-in, the signed-in workspace, page sampling and provider status.
    DNS and certificate changes can take time to propagate.
 
 For an asset regression, roll back the Cloudflare deployment to its previous

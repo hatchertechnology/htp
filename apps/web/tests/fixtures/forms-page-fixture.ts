@@ -64,7 +64,7 @@ Object.assign(globalThis, vue, {
   useHead: () => undefined,
   useAuth: () => ({ user, ready: ref(true), accessToken: async () => 'fixture-token' }),
   useRuntimeConfig: () => ({ public: { supabaseUrl: 'https://example.test', apiBaseUrl: 'https://api.example.test', staticDashboard: staticMode, rolloutFormsPilot: flags === 'pilot', rolloutForms: flags === 'legacy', rolloutFormsResponses: true, rolloutFormsNotifications: false } }),
-  useNuxtApp: () => ({ $supabase: supabase }),
+  useNuxtApp: () => ({ $data: supabase }),
   $fetch: transport,
   formsPageFixture: {
     apiCalls: () => [...apiCalls], calls: () => [...calls], queries: () => [...queries],

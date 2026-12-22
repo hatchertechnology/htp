@@ -1,15 +1,15 @@
 import { expect, it } from 'vitest'
 import { SIGN_IN_PATH, isPublicRoute, isSignInPath } from '../shared/utils/public-routes'
 
-it('publishes the sign-in page, provider callbacks, consent and confirmation only', () => {
+it('publishes the sign-in page, sign-in callback, provider callbacks and confirmation only', () => {
   expect(SIGN_IN_PATH).toBe('/sign-in')
-  for (const path of ['/sign-in', '/oauth/consent', '/forms/confirm', '/auth/google/callback', '/auth/bing/callback']) {
+  for (const path of ['/sign-in', '/auth/callback', '/forms/confirm', '/auth/google/callback', '/auth/bing/callback']) {
     expect(isPublicRoute(path), path).toBe(true)
   }
 })
 
 it('normalises the way vue-router matches: one or more trailing slashes, case and percent-encoding', () => {
-  for (const path of ['/sign-in/', '/sign-in//', '/oauth/consent/', '/forms/confirm/', '/forms/confirm/?x=1', '/SIGN-IN', '/OAuth/Consent', '/%73ign-in', '/auth/Google/Callback']) {
+  for (const path of ['/sign-in/', '/sign-in//', '/auth/callback/', '/forms/confirm/', '/forms/confirm/?x=1', '/SIGN-IN', '/Auth/Callback', '/%73ign-in', '/auth/Google/Callback']) {
     expect(isPublicRoute(path), path).toBe(true)
   }
 })
@@ -21,7 +21,7 @@ it('keeps every workspace and developer page protected', () => {
 })
 
 it('matches exact paths, never prefixes', () => {
-  for (const path of ['/forms/confirmx', '/forms/confirm/extra', '/oauth/consent/extra', '/auth/other', '/auth/google/callback/x', '/auth/google', '/sign-in-now', 'sign-in', '', '//sign-in']) {
+  for (const path of ['/forms/confirmx', '/forms/confirm/extra', '/auth/callback/extra', '/oauth/consent', '/auth/other', '/auth/google/callback/x', '/auth/google', '/sign-in-now', 'sign-in', '', '//sign-in']) {
     expect(isPublicRoute(path), path).toBe(false)
   }
 })

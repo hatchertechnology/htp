@@ -14,7 +14,7 @@ type Recipient = { id:string; email:string; verified_at:string|null; enabled:boo
 type Delivery = { id:string; recipient_id:string; response_id:string|null; kind:string; state:string; attempts:number }
 type Submission = { id: string; received_at: string; status: string; values: Record<string,string> }
 const props = defineProps<{ websiteId: string; fqdn: string; mode?: 'legacy' | 'pilot' }>()
-const { $supabase } = useNuxtApp()
+const { $data } = useNuxtApp()
 const auth = useAuth()
 const config = useRuntimeConfig()
 // Optional local typing: the build lane owns the declaration and default of these settings.
@@ -23,7 +23,7 @@ const legacy = computed(() => props.mode === 'legacy')
 const eligible = ref(false)
 const eligibilityResolved = ref(false)
 const notificationsAvailable = ref(false)
-// Static pilot reads go through the authenticated API. Nitro/SSR builds keep direct Supabase reads.
+// Static pilot reads go through the authenticated API. Nitro/SSR builds keep direct data API reads.
 const apiReads = computed(() => !legacy.value && eligible.value && staticFormsInboxReads(runtime.staticDashboard, runtime.rolloutFormsPilot))
 const apiResponses = computed(() => !legacy.value && eligible.value && staticResponseEnabled(runtime.staticDashboard, runtime.rolloutFormsPilot, runtime.rolloutFormsResponses))
 const responseControls = computed(() => legacy.value && runtime.staticDashboard !== true || apiResponses.value)
@@ -130,7 +130,7 @@ async function apiForms(): Promise<{ data: Form[] | null; error: unknown }> {
     return { data: all, error: null }
   } catch (cause) { return { data: null, error: cause } }
 }
-// Static pilot hosts and origins come from the owner API. Every other path keeps the existing Supabase reads.
+// Static pilot hosts and origins come from the owner API. Every other path keeps the existing data API reads.
 async function apiHosts(): Promise<{ data: Host[] | null; error: unknown }> {
   try { return { data: await ownerAll<Host>(ownerPath.hosts(props.websiteId)), error: null } } catch (cause) { return { data: null, error: cause } }
 }
@@ -139,8 +139,8 @@ async function load() {
   error.value=''
   const api = apiReads.value
   const [hostResult, formResult] = await Promise.all([
-    api ? apiHosts() : $supabase.from('website_form_hosts').select('id,hostname,verified_at').eq('website_id',props.websiteId).order('hostname'),
-    api ? apiForms() : $supabase.from('website_forms').select('id,form_key,name,fields,active').eq('website_id',props.websiteId).order('name'),
+    api ? apiHosts() : $data.from('website_form_hosts').select('id,hostname,verified_at').eq('website_id',props.websiteId).order('hostname'),
+    api ? apiForms() : $data.from('website_forms').select('id,form_key,name,fields,active').eq('website_id',props.websiteId).order('name'),
   ])
   if (!owner || auth.user.value?.id !== owner) return
   if (hostResult.error || formResult.error) { error.value='Could not load forms. Please try again.'; return }
@@ -167,7 +167,7 @@ async function begin() {
       challenge.value = parseChallenge(value)
       verifyUnknown.value = false
     } else {
-      const {data,error:err}=await $supabase.rpc('begin_form_host_verification',{p_website_id:props.websiteId,p_hostname:hostname.value.trim().toLowerCase()})
+      const {data,error:err}=await $data.rpc('begin_form_host_verification',{p_website_id:props.websiteId,p_hostname:hostname.value.trim().toLowerCase()})
       if (err?.message === 'form_host_rate_limited') throw new Error('Too many verification requests. Try again in 10 minutes.')
       if (err?.message === 'form_host_limit') throw new Error('This website has reached its limit of 64 hosts.')
       if (err?.message === 'form_host_account_limit') throw new Error('This account has reached its limit of 256 hosts.')
@@ -188,7 +188,7 @@ async function verify() {
       return
     }
     const token=current.txt_value.slice('htp-verification='.length)
-    const {data,error:err}=await $supabase.functions.invoke('form-verify',{body:{host_id:current.host_id,token}})
+    const {data,error:err}=await $data.functions.invoke('form-verify',{body:{host_id:current.host_id,token}})
     if (err || !data?.ok) throw new Error('Could not verify the DNS record yet. Check the value and try again.')
     challenge.value=null; notice.value='Host verified.'; await load()
   } catch(cause) {
@@ -209,7 +209,7 @@ async function edit(form:Form) {
     } catch (cause) { if (editing.value === form.id) error.value = ownerMessage('list', cause) }
     return
   }
-  const {data,error:err}=await $supabase.from('website_form_origins').select('host_id').eq('website_id',props.websiteId).eq('form_id',form.id)
+  const {data,error:err}=await $data.from('website_form_origins').select('host_id').eq('website_id',props.websiteId).eq('form_id',form.id)
   if (err) { fail(err); return }; chosenHosts.value=(data ?? []).map((row: {host_id:string})=>row.host_id)
 }
 async function save() {
@@ -222,7 +222,7 @@ async function save() {
       reset(); await load(); notice.value='Form saved.'
       return
     }
-    const {error:err}=await $supabase.rpc('save_website_form',{p_website_id:props.websiteId,p_form_id:editing.value,p_form_key:formKey.value,p_name:name.value,p_fields:fields.value,p_active:enabled.value,p_host_ids:chosenHosts.value})
+    const {error:err}=await $data.rpc('save_website_form',{p_website_id:props.websiteId,p_form_id:editing.value,p_form_key:formKey.value,p_name:name.value,p_fields:fields.value,p_active:enabled.value,p_host_ids:chosenHosts.value})
     if (err) throw err
     reset(); await load(); notice.value='Form saved.'
   } catch(cause) {
@@ -241,20 +241,20 @@ async function inbox(form:Form, more = false) {
   if (apiReads.value) {
     try { const page = await inboxPage<Submission>(formsInboxPath(props.websiteId, form.id), offset); data = page.items; hasMore = page.has_more } catch (cause) { err = cause }
   } else {
-    const result = await $supabase.from('website_form_responses').select('id,received_at,status,values').eq('website_id',props.websiteId).eq('form_id',form.id).order('received_at',{ascending:false}).order('id').range(offset,offset + 99)
+    const result = await $data.from('website_form_responses').select('id,received_at,status,values').eq('website_id',props.websiteId).eq('form_id',form.id).order('received_at',{ascending:false}).order('id').range(offset,offset + 99)
     data = result.data; err = result.error; hasMore = (result.data ?? []).length === 100
   }
   if (!current()) return
   if(err) { fail(err); return }; const rows=(data ?? []) as Submission[]; submissions.value.push(...rows); moreResponses.value=hasMore
   if (runtime.staticDashboard === true || !legacy.value) { recipients.value=[]; deliveries.value=[]; return }
-  const result=await $supabase.from('website_form_recipients').select('id,email,verified_at,enabled').eq('website_id',props.websiteId).eq('form_id',form.id)
+  const result=await $data.from('website_form_recipients').select('id,email,verified_at,enabled').eq('website_id',props.websiteId).eq('form_id',form.id)
   if (!current()) return
   if (result.error) { fail(result.error); return }
   recipients.value=(result.data ?? []) as Recipient[]
   if (recipients.value.length) {
     const all:Delivery[]=[]
     for (let offset=0; ; offset+=500) {
-      const jobs=await $supabase.from('website_form_delivery_jobs').select('id,recipient_id,response_id,kind,state,attempts').in('recipient_id',recipients.value.map(r=>r.id)).order('created_at',{ascending:false}).order('id').range(offset,offset+499)
+      const jobs=await $data.from('website_form_delivery_jobs').select('id,recipient_id,response_id,kind,state,attempts').in('recipient_id',recipients.value.map(r=>r.id)).order('created_at',{ascending:false}).order('id').range(offset,offset+499)
       if (!current()) return
       if (jobs.error) { fail(jobs.error); return }
       all.push(...((jobs.data ?? []) as Delivery[]))
@@ -266,18 +266,18 @@ async function inbox(form:Form, more = false) {
 async function addRecipient() {
   if (runtime.staticDashboard === true || !legacy.value || !selected.value) return
   busy.value=true; error.value=''; notice.value=''
-  try { const {error:err}=await $supabase.rpc('request_form_recipient',{p_website_id:props.websiteId,p_form_id:selected.value.id,p_email:recipientEmail.value}); if (err) throw err; recipientEmail.value=''; notice.value='Verification email queued.'; await inbox(selected.value) } catch(cause) { fail(cause) } finally { busy.value=false }
+  try { const {error:err}=await $data.rpc('request_form_recipient',{p_website_id:props.websiteId,p_form_id:selected.value.id,p_email:recipientEmail.value}); if (err) throw err; recipientEmail.value=''; notice.value='Verification email queued.'; await inbox(selected.value) } catch(cause) { fail(cause) } finally { busy.value=false }
 }
 async function disableRecipient(recipient:Recipient) {
   if (runtime.staticDashboard === true || !legacy.value || !selected.value) return
   busy.value=true; error.value=''
-  try { const {error:err}=await $supabase.rpc('disable_form_recipient',{p_website_id:props.websiteId,p_form_id:selected.value.id,p_recipient_id:recipient.id}); if(err) throw err; await inbox(selected.value) } catch(cause) { fail(cause) } finally { busy.value=false }
+  try { const {error:err}=await $data.rpc('disable_form_recipient',{p_website_id:props.websiteId,p_form_id:selected.value.id,p_recipient_id:recipient.id}); if(err) throw err; await inbox(selected.value) } catch(cause) { fail(cause) } finally { busy.value=false }
 }
 async function retryDelivery(job:Delivery) {
   if (runtime.staticDashboard === true || !legacy.value || !selected.value) return
   if (job.state === 'uncertain' && !window.confirm('The provider may already have delivered this notification. Resend and risk a duplicate email?')) return
   busy.value=true; error.value=''
-  try { const {data,error:err}=await $supabase.rpc('retry_form_delivery',{p_website_id:props.websiteId,p_form_id:selected.value.id,p_job_id:job.id}); if (err || !data) throw new Error('This delivery cannot be retried.'); await inbox(selected.value) } catch(cause) { fail(cause) } finally { busy.value=false }
+  try { const {data,error:err}=await $data.rpc('retry_form_delivery',{p_website_id:props.websiteId,p_form_id:selected.value.id,p_job_id:job.id}); if (err || !data) throw new Error('This delivery cannot be retried.'); await inbox(selected.value) } catch(cause) { fail(cause) } finally { busy.value=false }
 }
 // Snapshot all affinity before obtaining a bearer; never fall back to RPC in static mode.
 // `reload` is false for bulk rows so one action does not reset the loaded page
@@ -345,13 +345,13 @@ async function deleteResponse(row:Submission) {
   if (runtime.staticDashboard === true) { deleting.value = row.id; await manageResponse(row); return }
   if ( !legacy.value || !selected.value) return
   busy.value=true; error.value=''
-  try { const {error:err}=await $supabase.rpc('delete_website_form_response',{p_website_id:props.websiteId,p_form_id:selected.value.id,p_response_id:row.id}); if(err) throw err; deleting.value=null; await inbox(selected.value) } catch(cause) { fail(cause) } finally { busy.value=false }
+  try { const {error:err}=await $data.rpc('delete_website_form_response',{p_website_id:props.websiteId,p_form_id:selected.value.id,p_response_id:row.id}); if(err) throw err; deleting.value=null; await inbox(selected.value) } catch(cause) { fail(cause) } finally { busy.value=false }
 }
 async function status(row:Submission, next:string) {
   if (runtime.staticDashboard === true) { await manageResponse(row, next); return }
   if ( !legacy.value || !selected.value) return
   busy.value=true; error.value=''
-  try { const {error:err}=await $supabase.rpc('set_website_form_response_status',{p_website_id:props.websiteId,p_form_id:selected.value.id,p_response_id:row.id,p_status:next}); if(err) throw err; await inbox(selected.value) } catch(cause) { fail(cause) } finally { busy.value=false }
+  try { const {error:err}=await $data.rpc('set_website_form_response_status',{p_website_id:props.websiteId,p_form_id:selected.value.id,p_response_id:row.id,p_status:next}); if(err) throw err; await inbox(selected.value) } catch(cause) { fail(cause) } finally { busy.value=false }
 }
 async function exportCsv() {
   const form=selected.value, owner=auth.user.value?.id
@@ -368,7 +368,7 @@ async function exportCsv() {
         offset += page.items.length
       }
     } else for (let offset=0; ; offset+=500) {
-      const {data,error:err}=await $supabase.from('website_form_responses').select('id,received_at,status,values').eq('website_id',props.websiteId).eq('form_id',form.id).order('received_at',{ascending:false}).order('id').range(offset,offset+499)
+      const {data,error:err}=await $data.from('website_form_responses').select('id,received_at,status,values').eq('website_id',props.websiteId).eq('form_id',form.id).order('received_at',{ascending:false}).order('id').range(offset,offset+499)
       if (err) throw err
       if (auth.user.value?.id !== owner) return
       rows.push(...((data ?? []) as Submission[]))

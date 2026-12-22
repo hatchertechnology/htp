@@ -44,6 +44,12 @@ export default defineNuxtConfig({
       rolloutRemediation: false,
       rolloutEvidenceFamilies: false,
       apiBaseUrl,
+      // OpenID Connect sign-in for the browser dashboard. Public identifiers only.
+      identityIssuer: 'https://id.hatchtech.dev',
+      identityClientId: '405005938446106920',
+      // PostgREST (/rest/v1) and platform functions (/functions/v1).
+      dataUrl: 'https://htp-data.hatchtech.dev',
+      // Read by the retired SSR build's server routes only.
       supabaseUrl: 'https://supabase.hatchtech.dev',
       // Publishable client key; never a service-role key or signing secret.
       supabasePublishableKey: 'sb_publishable_WsFnp1UGzUbl2ZrBM0nWQP_MdjtvQKv',
@@ -61,8 +67,8 @@ export default defineNuxtConfig({
     // The sign-in page carries query parameters (the return path) and session
     // state; it must never be cached or indexed.
     '/sign-in/**': { headers: { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' } },
-    '/oauth/**': { headers: { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow' } },
-    '/auth/**': { headers: { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } },
+    // Covers the sign-in return (/auth/callback) and the provider callbacks.
+    '/auth/**': { headers: { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow' } },
     '/api/**': { headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } },
     '/**': { headers: { 'Referrer-Policy': 'strict-origin-when-cross-origin', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY' } },
   },

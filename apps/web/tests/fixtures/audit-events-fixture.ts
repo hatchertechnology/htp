@@ -1,5 +1,5 @@
 import * as vue from 'vue'
-// Mounts the production AuditEvents.vue with a mocked `$supabase.rpc`. Synthetic data only:
+// Mounts the production AuditEvents.vue with a mocked `$data.rpc`. Synthetic data only:
 // no hosted backend, session or provider is used. `?mode=` selects the scenario.
 Object.assign(globalThis, vue)
 const params = new URLSearchParams(location.search), mode = params.get('mode') ?? 'default'
@@ -31,7 +31,7 @@ const pages: Record<string, (args: Record<string, unknown>) => unknown> = {
 }
 Object.assign(globalThis, {
   __calls: calls,
-  useNuxtApp: () => ({ $supabase: { rpc: async (rpc: string, args: Record<string, unknown>) => { calls.push({ rpc, args }); try { return { data: pages[rpc]!(args), error: null } } catch { return { data: null, error: { message: 'failed' } } } } } }),
+  useNuxtApp: () => ({ $data: { rpc: async (rpc: string, args: Record<string, unknown>) => { calls.push({ rpc, args }); try { return { data: pages[rpc]!(args), error: null } } catch { return { data: null, error: { message: 'failed' } } } } } }),
 })
 const { default: AuditEvents } = await import('../../app/components/AuditEvents.vue')
 vue.createApp(AuditEvents, { websiteId: SITE }).mount('#app')
