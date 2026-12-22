@@ -16,6 +16,7 @@ mod form_verification;
 mod independent_audit;
 mod insights;
 mod mcp;
+mod o2;
 mod oauth;
 mod playground;
 mod provider_management;
