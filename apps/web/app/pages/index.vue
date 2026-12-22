@@ -92,6 +92,7 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); generation++; controller?.abort
     </div>
     <ConversionDashboard />
     <SiteHealthDashboard />
+    <RealUserMonitoring />
     <SeosmithDashboard />
     <p v-if="comparisonEnabled"><NuxtLink to="/independent-audits">Independent audit comparisons</NuxtLink></p>
     <RepositoryIssues />

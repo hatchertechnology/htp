@@ -16,12 +16,16 @@ mod form_verification;
 mod independent_audit;
 mod insights;
 mod mcp;
+mod o2;
 mod oauth;
 mod playground;
 mod provider_management;
 mod provider_oauth;
 mod providers;
 mod repositories;
+mod rum_ingest;
+mod rum_read;
+mod rum_settings;
 mod s14_worker;
 pub mod search;
 mod seosmith;
@@ -90,6 +94,7 @@ pub fn app_with_capabilities(
 ) -> Router {
     let oauth_routes = oauth::router(auth.authorization_server());
     let provider_oauth = provider_oauth::OAuth::from_env();
+    let rum = rum_ingest::IngestState::from_env();
     let seosmith_ingest = seosmith::ingest_router(websites.clone());
     let s14_policy_ingest = s14_worker::router(websites.clone());
     let mcp_limit = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
@@ -148,6 +153,14 @@ pub fn app_with_capabilities(
                 websites.forms_reader(),
             ),
         ))
+        .merge(rum_read::router(
+            websites.clone(),
+            rum.as_ref().map(|rum| rum.o2.clone()),
+        ))
+        .merge(rum_settings::router(
+            websites.clone(),
+            rum.as_ref().map(|rum| rum.api_base.clone()),
+        ))
         .merge(websites::router(websites))
         .layer(middleware::from_fn_with_state(capabilities, rollout_gate))
         .layer(middleware::from_fn_with_state(auth, auth::require_user));
@@ -164,6 +177,7 @@ pub fn app_with_capabilities(
         .merge(seosmith_ingest)
         .merge(s14_policy_ingest)
         .merge(form_ingress::router())
+        .merge(rum_ingest::router(rum.clone()))
         .merge(form_confirmation::router())
         .merge(protected);
 

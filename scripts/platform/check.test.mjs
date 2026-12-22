@@ -182,6 +182,39 @@ test('a scheduled function reaches the database with the service token', async (
   const response = await fn('bing-sync', { headers: { 'x-htp-sync-secret': 'local-bing-sync', 'Content-Type': 'application/json' }, body: '{}' })
   assert.equal(response.status, 200, await response.text())
 })
+const rum = (bearer, enabled) => call('/rpc/set_website_rum', bearer, { method: 'POST', body: JSON.stringify({ p_website_id: psql(`select id from public.websites where fqdn = 'mine.example.com'`), p_enabled: enabled }) })
+const rumSite = (bearer, key) => call('/rpc/rum_site', bearer, { method: 'POST', body: JSON.stringify({ p_key: key }) })
+test('rum: owner enables and gets a 32-hex key', async () => {
+  const saved = await rum(person(OWNER_SUBJECT), true)
+  assert.equal(saved.status, 200, JSON.stringify(saved.body))
+  assert.equal(saved.body.length, 1)
+  assert.equal(saved.body[0].enabled, true)
+  assert.match(saved.body[0].key, /^[0-9a-f]{32}$/)
+})
+test('rum: disabling keeps the key', async () => {
+  const first = (await rum(person(OWNER_SUBJECT), true)).body[0].key
+  const off = await rum(person(OWNER_SUBJECT), false)
+  assert.deepEqual(off.body, [{ enabled: false, key: first }])
+  assert.deepEqual((await rum(person(OWNER_SUBJECT), true)).body, [{ enabled: true, key: first }])
+})
+test('rum: another user gets no row', async () => {
+  const before = psql(`select rum_enabled from public.websites where fqdn = 'mine.example.com'`)
+  assert.deepEqual((await rum(person(OTHER_SUBJECT), false)).body, [])
+  assert.equal(psql(`select rum_enabled from public.websites where fqdn = 'mine.example.com'`), before)
+})
+test('rum: an owner cannot choose the key', async () => {
+  const direct = await call('/websites?fqdn=eq.mine.example.com', person(OWNER_SUBJECT), { method: 'PATCH', body: JSON.stringify({ rum_key: 'a'.repeat(32) }) })
+  assert.ok(direct.status === 401 || direct.status === 403, String(direct.status))
+})
+test('rum: site lookup is service-only', async () => {
+  const key = (await rum(person(OWNER_SUBJECT), true)).body[0].key
+  const found = await rumSite(service(), key)
+  assert.equal(found.status, 200, JSON.stringify(found.body))
+  assert.deepEqual(found.body, [{ id: psql(`select id from public.websites where fqdn = 'mine.example.com'`), fqdn: 'mine.example.com' }])
+  for (const bearer of [null, person(OWNER_SUBJECT)]) assert.ok([401, 403, 404].includes((await rumSite(bearer, key)).status))
+  await rum(person(OWNER_SUBJECT), false)
+  assert.deepEqual((await rumSite(service(), key)).body, [])
+})
 test('migrate.sh applies nothing on a second run', () => {
   const result = spawnSync(new URL('./migrate.sh', import.meta.url).pathname, [], { encoding: 'utf8', env: { ...process.env, PSQL: process.env.HTP_STACK_PSQL } })
   assert.equal(result.status, 0, result.stderr)

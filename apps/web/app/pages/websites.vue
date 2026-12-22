@@ -179,6 +179,7 @@ async function reloadDeleted() {
         <h2 id="repository-heading">GitHub repository</h2>
         <RepositorySettings :website-id="site.id" :fqdn="site.fqdn" />
       </section>
+      <RumSettings :website-id="site.id" />
     </template>
 
     <section v-if="ws.user.value && ws.contextReady.value && !staleDeleted" class="surface settings-section" aria-labelledby="add-website-heading">

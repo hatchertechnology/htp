@@ -573,6 +573,78 @@ impl WebsiteStore {
     }
 }
 
+/// A website's real user monitoring switch and the public key of its page tag.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct RumSetting {
+    #[serde(alias = "rum_enabled")]
+    pub enabled: bool,
+    #[serde(alias = "rum_key")]
+    pub key: Option<String>,
+}
+
+impl WebsiteStore {
+    /// The caller's setting for a website they own; `NotFound` otherwise.
+    pub(crate) async fn read_rum(
+        &self,
+        headers: &HeaderMap,
+        id: Uuid,
+    ) -> Result<RumSetting, WebsiteError> {
+        let request = self.client.get(&self.url).query(&[
+            ("select", "id,fqdn,rum_enabled,rum_key".to_owned()),
+            ("id", format!("eq.{id}")),
+        ]);
+        self.rum_rows(headers, request).await
+    }
+
+    /// Turns the feature on or off as the caller; `NotFound` unless they own it.
+    pub(crate) async fn set_rum(
+        &self,
+        headers: &HeaderMap,
+        id: Uuid,
+        enabled: bool,
+    ) -> Result<RumSetting, WebsiteError> {
+        let url = format!(
+            "{}/rpc/set_website_rum",
+            self.url.strip_suffix("/websites").unwrap_or(&self.url)
+        );
+        let request = self
+            .client
+            .post(url)
+            .json(&json!({"p_website_id": id, "p_enabled": enabled}));
+        self.rum_rows(headers, request).await
+    }
+
+    async fn rum_rows(
+        &self,
+        headers: &HeaderMap,
+        request: reqwest::RequestBuilder,
+    ) -> Result<RumSetting, WebsiteError> {
+        let authorization = headers
+            .get(header::AUTHORIZATION)
+            .ok_or(WebsiteError::Unauthorized)?;
+        let response = request
+            .header("apikey", &self.publishable_key)
+            .header(header::AUTHORIZATION, authorization)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|_| WebsiteError::Unavailable)?;
+        match response.status() {
+            StatusCode::UNAUTHORIZED => return Err(WebsiteError::Unauthorized),
+            StatusCode::FORBIDDEN => return Err(WebsiteError::Forbidden),
+            status if !status.is_success() => return Err(WebsiteError::Unavailable),
+            _ => {}
+        }
+        response
+            .json::<Vec<RumSetting>>()
+            .await
+            .map_err(|_| WebsiteError::Unavailable)?
+            .into_iter()
+            .next()
+            .ok_or(WebsiteError::NotFound)
+    }
+}
+
 pub(crate) fn saved_response(mut body: Value, sync: &Value) -> Response {
     if body.is_null() {
         return (StatusCode::ACCEPTED, Json(json!({"code":"report_pending","error":"The first sync is queued. Saved data will appear shortly.","sync":sync}))).into_response();

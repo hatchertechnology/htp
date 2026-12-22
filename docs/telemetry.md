@@ -41,6 +41,20 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://<collector>:4317
 OTEL_EXPORTER_OTLP_INSECURE=true
 ```
 
+## Real user monitoring counters
+
+The API counts what its public RUM route does with each batch a browser
+sends. These describe HTP's own handling; the visitors' events themselves go
+to the RUM store, not to the collector.
+
+| Metric | Meaning |
+| --- | --- |
+| `htp.rum.batches` | Batches received, by `outcome`: `forwarded`, `upstream_failed`, `dropped_rate` (per-website limit), `dropped_busy` (too many in flight), `dropped_open` (store breaker open), `dropped_track` (not a RUM batch), `dropped_empty` (no usable line), `dropped_lookup` (data API unreachable) |
+| `htp.rum.events` | Events forwarded to the store |
+
+A steady `dropped_open` or `upstream_failed` means batches are not reaching the
+store: it is down, unreachable, or refusing the API's token. Visitors and the dashboard are unaffected, but the events are lost.
+
 ## What is never recorded
 
 The API's spans, metrics and log events do not contain tokens, cookies, query

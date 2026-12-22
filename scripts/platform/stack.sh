@@ -117,6 +117,8 @@ check() {
 # Starts the API from this checkout against the stack and runs the sign-in checks.
 check_api() {
   local api_port="${HTP_STACK_API_PORT:-54322}" bin="$root/target/debug/htp-api"
+  # Real user monitoring: the checks stand a store in on this port, and stop it.
+  local o2_port="${HTP_STACK_O2_PORT:-54323}" dashboard="http://127.0.0.1:54399"
   [[ -x "$bin" ]] || { echo "build first: cargo build -p htp-api" >&2; return 1; }
   env BIND_ADDR="127.0.0.1:$api_port" \
     HTP_IDENTITY_ISSUER="https://idp.fixture.test" \
@@ -129,6 +131,9 @@ check_api() {
     HTP_IDENTITY_API_CLIENT_ID=unused HTP_IDENTITY_API_CLIENT_SECRET=unused \
     HTP_SIGNING_KEY_FILE="$state/htp-key.pem" HTP_SIGNING_KID=local-htp \
     MCP_RESOURCE_URL="http://127.0.0.1:$api_port/mcp/secured" \
+    HTP_RUM_O2_URL="http://127.0.0.1:$o2_port" HTP_RUM_O2_ORG=default \
+    HTP_RUM_INGEST_TOKEN=fixture-rum-token HTP_RUM_QUERY_USER=reader@fixture.test \
+    HTP_RUM_QUERY_TOKEN=fixture-query-token HTP_DASHBOARD_CORS_ORIGIN="$dashboard" \
     "$bin" >"$state/api.log" 2>&1 &
   local api_pid=$! rc=0
   for _ in $(seq 30); do curl -fsS "http://127.0.0.1:$api_port/" >/dev/null 2>&1 && break; sleep 0.5; done
@@ -138,6 +143,7 @@ insert into auth.identity_requirements (issuer, role_claim, role)
   on conflict (issuer) do update set role_claim = excluded.role_claim, role = excluded.role;
 SQL
   HTP_STACK_STATE="$state" HTP_STACK_URL="http://127.0.0.1:$gw_port" HTP_STACK_API="http://127.0.0.1:$api_port" \
+    HTP_STACK_O2_PORT="$o2_port" HTP_STACK_DASHBOARD_ORIGIN="$dashboard" \
     HTP_STACK_PSQL="podman exec -i $pod-db psql -U postgres" \
     node --test "$root/scripts/platform/api.test.mjs" || rc=$?
   kill "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true

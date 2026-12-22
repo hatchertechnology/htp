@@ -160,6 +160,10 @@ fn dashboard_methods(path: &str) -> Option<&'static str> {
             return (site.len() == 36).then_some("POST");
         }
         "business/location" | "analytics/property" => return (site.len() == 36).then_some("PUT"),
+        "rum" => return (site.len() == 36).then_some("GET, PUT"),
+        "rum/summary" | "rum/pages" | "rum/errors" | "rum/forms" => {
+            return (site.len() == 36).then_some("GET");
+        }
         "repository" => return Some("GET, PUT"),
         "repository/history" | "repository/issues" => return Some("GET"),
         "forms" => return Some("GET, POST"),
@@ -1292,5 +1296,34 @@ mod tests {
         ] {
             assert_eq!(dashboard_methods(&bad), None, "{bad}");
         }
+    }
+    #[test]
+    fn covers_real_user_monitoring_routes() {
+        let site = "7b0d7f0e-5a43-4c57-9a4e-0d1c2b3a4f5e";
+        assert_eq!(
+            dashboard_methods(&format!("/websites/{site}/rum")),
+            Some("GET, PUT")
+        );
+        for resource in ["summary", "pages", "errors", "forms"] {
+            assert_eq!(
+                dashboard_methods(&format!("/websites/{site}/rum/{resource}")),
+                Some("GET"),
+                "{resource}"
+            );
+        }
+        assert_eq!(
+            dashboard_methods(&format!("/websites/{site}/rum/other")),
+            None
+        );
+        assert_eq!(dashboard_methods("/websites/not-a-uuid/rum/summary"), None);
+        // The public tag routes answer their own, per-website CORS.
+        assert_eq!(
+            dashboard_methods("/rum/i/0123456789abcdef0123456789abcdef"),
+            None
+        );
+        assert_eq!(
+            dashboard_methods("/rum/s/0123456789abcdef0123456789abcdef.js"),
+            None
+        );
     }
 }
