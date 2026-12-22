@@ -5,10 +5,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile, readdir } from 'node:fs/promises'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
+import { hash, v2 } from './s14-report.mjs'
 
-const hash = v => createHash('sha256').update(v).digest('hex')
 const owner = '00000000-0000-0000-0000-000000000001', other = '00000000-0000-0000-0000-000000000002'
 const A = '00000000-0000-0000-0000-00000000000a', B = '00000000-0000-0000-0000-00000000000b', C = '00000000-0000-0000-0000-00000000000c'
 const TOKEN = 'x'.repeat(64)
@@ -418,4 +418,152 @@ test('status: waiting ahead count, scanning, paused, done with next at +48h, fai
   assert.deepEqual([failed.last.state, failed.last.error, failed.can_request_at], ['failed', 'store_error', null])
   assert.equal(Date.parse(failed.next_automatic_at) - (await scan(db, b)).finished_at.getTime(), 6 * 3600_000)
   assert.equal((await scan(db, c)).state, 'waiting')
+}))
+
+// Saving a report: the credential names the worker, the delivery id names the scan.
+const enableV2 = db => admin(db, "update public.seosmith_s14_validators set enabled=true where revision like 's14-wire-2/%'")
+const commit = (db, f, token = TOKEN) => worker(db, 'commit_seosmith_audit_v4', [token, f.id, f.sha, f.raw, f.summary, f.rev])
+// The wire-2 report the scanner makes for a claimed scan, which it takes as its request.
+const reportFor = (claimed, { request: changed, ...options } = {}) =>
+  v2({ id: claimed.request_id, pages: 1, ...options, request: { ...claimed, ...changed } })
+const claimedScan = async db => {
+  await enableV2(db)
+  await request(db, A)
+  return claim(db)
+}
+const saved = async db => (await admin(db, 'select delivery_id,website_id,fqdn,generation,ingestion_source from public.seosmith_audits'))
+const outcomeOf = async (db, id) => {
+  const row = await scan(db, id)
+  return [row.state, row.error]
+}
+const receipt = f => ({ delivery_id: f.id, sha256: f.sha, accepted: true })
+// Delivers one report for a fresh scan of site A and returns how the scan ended.
+const deliver = async (db, options) => {
+  await admin(db, 'delete from public.site_scans')
+  const f = reportFor(await claimedScan(db), options)
+  assert.deepEqual(await commit(db, f), receipt(f))
+  return outcomeOf(db, f.id)
+}
+const withStatus = status => page => ({ ...page, status })
+
+test('a report for the running scan is saved and the scan is done in one step', scenario(async db => {
+  await request(db, A)
+  const claimed = await claim(db)
+  const f = reportFor(claimed)
+  // A report that is not admitted changes nothing.
+  await assert.rejects(() => commit(db, f), { code: '55000', message: /validator_disabled/ })
+  assert.deepEqual(await saved(db), [])
+  assert.deepEqual(await outcomeOf(db, f.id), ['running', null])
+  await enableV2(db)
+  assert.deepEqual(await commit(db, f), receipt(f))
+  assert.deepEqual(await saved(db), [{ delivery_id: f.id, website_id: A, fqdn: 'a.example', generation: 1, ingestion_source: 'worker' }])
+  assert.deepEqual(await outcomeOf(db, f.id), ['done', null])
+  assert.ok((await scan(db, f.id)).finished_at)
+  assert.equal((await status(db, A)).last.report_saved, true)
+}))
+
+test('the same report again returns the same receipt, also after the worker is disabled', scenario(async db => {
+  const f = reportFor(await claimedScan(db))
+  const first = await commit(db, f)
+  const ended = await scan(db, f.id)
+  assert.deepEqual(await commit(db, f), first)
+  await admin(db, 'update public.seosmith_workers set enabled=false')
+  assert.deepEqual(await commit(db, f), first)
+  assert.deepEqual(await scan(db, f.id), ended)
+  assert.equal((await saved(db)).length, 1)
+}))
+
+test('different bytes for a saved scan raise delivery_conflict', scenario(async db => {
+  const f = reportFor(await claimedScan(db))
+  await commit(db, f)
+  const raw = f.raw + ' '
+  const conflict = { code: '23505', message: /delivery_conflict/ }
+  await assert.rejects(() => commit(db, { ...f, raw, sha: hash(raw) }), conflict)
+  await assert.rejects(() => commit(db, { ...f, summary: f.summary + ' ' }), conflict)
+}))
+
+test('unknown, waiting and ended scans raise scan_not_active and save nothing', scenario(async db => {
+  await enableV2(db)
+  const refused = async (claimed, label) => {
+    await assert.rejects(() => commit(db, reportFor(claimed)), { code: '55000', message: /scan_not_active/ }, label)
+    assert.deepEqual(await saved(db), [], label)
+  }
+  const id = (await request(db, A)).scan.active.id
+  const asClaimed = { request_id: id, website_id: A, binding_generation: 1, url: 'https://a.example/',
+    max_pages: 300, max_resources: 1000, max_duration_seconds: 3600, delay_ms: 1000, check_external_links: false }
+  await refused({ ...asClaimed, request_id: randomUUID() }, 'unknown')
+  await refused(asClaimed, 'waiting')
+  assert.equal((await scan(db, id)).state, 'waiting')
+  for (const state of ['done', 'failed']) {
+    await end(db, id, { state })
+    await refused(asClaimed, state)
+    assert.equal((await scan(db, id)).state, state)
+  }
+  await admin(db, 'delete from public.websites where id=$1', [A])
+  await refused(asClaimed, 'deleted')
+}))
+
+test('another website_id, host, request_id or binding_generation 2 raises scan_mismatch and leaves the scan running', scenario(async db => {
+  const claimed = await claimedScan(db)
+  const f = reportFor(claimed)
+  const bytes = raw => ({ ...f, raw, sha: hash(raw) })
+  const edited = change => bytes(JSON.stringify({ ...f.report, ...change }))
+  const cases = {
+    website_id: reportFor(claimed, { request: { website_id: B } }),
+    host: reportFor(claimed, { request: { url: 'https://b.example/' } }),
+    request_id: reportFor(claimed, { request: { request_id: randomUUID() } }),
+    binding_generation: reportFor(claimed, { request: { binding_generation: 2 } }),
+    'not JSON': bytes('{'),
+    schema_version: edited({ schema_version: 2 }),
+    outcome: edited({ outcome: 'abandoned' }),
+    'no pages': edited({ pages: null }),
+    'no findings': edited({ findings: {} }),
+  }
+  for (const [label, wrong] of Object.entries(cases)) {
+    await assert.rejects(() => commit(db, wrong), { code: '22023', message: /scan_mismatch/ }, label)
+    assert.deepEqual(await outcomeOf(db, claimed.request_id), ['running', null], label)
+  }
+  assert.deepEqual(await saved(db), [])
+  assert.deepEqual(await commit(db, f), receipt(f)) // the right report is still wanted
+}))
+
+test('disabled worker with an unsaved report raises invalid_worker', scenario(async db => {
+  const f = reportFor(await claimedScan(db))
+  const invalid = { code: '42501', message: /invalid_worker/ }
+  await assert.rejects(() => commit(db, f, 'y'.repeat(64)), invalid)
+  await admin(db, 'update public.seosmith_workers set enabled=false')
+  await assert.rejects(() => commit(db, f), invalid)
+  assert.deepEqual(await saved(db), [])
+  assert.deepEqual(await outcomeOf(db, f.id), ['running', null])
+  for (const role of ['anon', 'authenticated']) {
+    await as(db, role)
+    await assert.rejects(() => db.query("select public.commit_seosmith_audit_v4('t',$1,'s','r','s','v')", [f.id]), { code: '42501', message: /permission denied/ }, role)
+  }
+}))
+
+test("outcome 'failed' saves the report and fails the scan with site_unreachable", scenario(async db => {
+  assert.deepEqual(await deliver(db, { outcome: 'failed' }), ['failed', 'site_unreachable'])
+  assert.equal((await saved(db)).length, 1)
+  const after = await status(db, A)
+  assert.equal(after.last.report_saved, true)
+  assert.equal(after.can_request_at, null)
+  assert.equal(Date.parse(after.next_automatic_at) - Date.parse(after.last.finished_at), 6 * 3600_000)
+}))
+
+test('no page with status 200-299 fails the scan with site_unreachable', scenario(async db => {
+  for (const code of [199, 300, 301, null]) {
+    assert.deepEqual(await deliver(db, { page: withStatus(code) }), ['failed', 'site_unreachable'], String(code))
+  }
+  assert.deepEqual(await deliver(db, { pages: 0 }), ['failed', 'site_unreachable'])
+  assert.deepEqual(await deliver(db, { page: withStatus(299) }), ['done', null])
+}))
+
+test('a 200 stylesheet does not count as a page that answered', scenario(async db => {
+  const page = (p, i) => i === 0 ? { ...p, status: 301 } : { ...p, is_resource: true, content_type: 'text/css' }
+  assert.deepEqual(await deliver(db, { pages: 2, page }), ['failed', 'site_unreachable'])
+}))
+
+test("outcome 'partial' with one 200 page is done", scenario(async db => {
+  const page = (p, i) => i === 0 ? p : { ...p, status: 500 }
+  assert.deepEqual(await deliver(db, { pages: 2, outcome: 'partial', page }), ['done', null])
 }))

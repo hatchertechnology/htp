@@ -315,3 +315,71 @@ end $$;
 revoke all on function public.fail_scans_on_website_rename() from public, anon, authenticated, service_role;
 create trigger fail_scans_on_website_rename after update of fqdn on public.websites
   for each row execute function public.fail_scans_on_website_rename();
+
+-- Saving a report: the credential names a worker and the delivery id names a
+-- scan. Replaces the 20261211000000 body, where the credential named the website.
+-- Errors (message / SQLSTATE):
+--   report_limit, invalid_delivery, scan_mismatch  22023
+--   invalid_worker 42501; delivery_conflict 23505
+--   scan_not_active, validator_disabled 55000
+--   invalid_s14_binding, invalid_s14_summary, evidence_invalid 22023 (from the insert trigger)
+-- A delivery that is already saved (same report and summary digests) returns its
+-- receipt before any current-state check, so a lost response is never stranded.
+create or replace function public.commit_seosmith_audit_v4(p_token text,p_delivery_id uuid,p_sha256 text,p_report_json text,p_summary_text text,p_validator_revision text)
+returns jsonb language plpgsql security definer set search_path='' set statement_timeout='20s' as $$
+declare
+  v_enabled boolean;
+  v_scan public.site_scans;
+  v_old public.seosmith_audits;
+  r jsonb;
+  v_unreachable boolean;
+begin
+  if p_report_json is not null and octet_length(p_report_json)>4952756 then raise exception 'report_limit' using errcode='22023'; end if;
+  if p_token is null or p_delivery_id is null or p_report_json is null or p_summary_text is null or p_validator_revision is null
+     or length(p_token)<32 or p_sha256 is distinct from encode(sha256(convert_to(p_report_json,'UTF8')),'hex') then
+    raise exception 'invalid_delivery' using errcode='22023';
+  end if;
+  select enabled into v_enabled from public.seosmith_workers where token_sha256=encode(sha256(convert_to(p_token,'UTF8')),'hex') for share;
+  if not found then raise exception 'invalid_worker' using errcode='42501'; end if;
+  perform pg_advisory_xact_lock(hashtextextended(p_delivery_id::text,0));
+  select * into v_old from public.seosmith_audits where delivery_id=p_delivery_id;
+  if found then
+    if v_old.sha256<>p_sha256 or v_old.summary_sha256 is distinct from encode(sha256(convert_to(p_summary_text,'UTF8')),'hex') then
+      raise exception 'delivery_conflict' using errcode='23505';
+    end if;
+  else
+    if not v_enabled then raise exception 'invalid_worker' using errcode='42501'; end if;
+    -- The website before the scan: a rename holds the website while it ends the scan.
+    perform 1 from public.websites w where w.id=(select s.website_id from public.site_scans s where s.id=p_delivery_id) for share;
+    select * into v_scan from public.site_scans s where s.id=p_delivery_id for update;
+    if not found or v_scan.state<>'running' then raise exception 'scan_not_active' using errcode='55000'; end if;
+    begin r := p_report_json::jsonb;
+    exception when data_exception then raise exception 'scan_mismatch' using errcode='22023'; end;
+    if r->'schema_version' is distinct from '4'::jsonb or
+       r#>>'{request,request_id}' is distinct from p_delivery_id::text or
+       r#>>'{request,website_id}' is distinct from v_scan.website_id::text or
+       r#>>'{request,binding_generation}' is distinct from '1' or
+       split_part(split_part(r#>>'{request,url}','://',2),'/',1) is distinct from v_scan.fqdn or
+       coalesce(r->>'outcome','') not in ('completed','partial','cancelled','failed') or
+       jsonb_typeof(r->'pages') is distinct from 'array' or jsonb_typeof(r->'findings') is distinct from 'array' then
+      raise exception 'scan_mismatch' using errcode='22023';
+    end if;
+    perform 1 from public.seosmith_s14_validators v where v.revision=p_validator_revision and v.enabled for share;
+    if not found then
+      raise exception 'validator_disabled' using errcode='55000';
+    end if;
+    insert into public.seosmith_audits(delivery_id,website_id,fqdn,generation,sha256,report,raw_report_json,ingestion_source,summary_text,summary_sha256,validator_revision)
+      values(p_delivery_id,v_scan.website_id,v_scan.fqdn,1,p_sha256,r,p_report_json,'worker',p_summary_text,
+        encode(sha256(convert_to(p_summary_text,'UTF8')),'hex'),p_validator_revision);
+    -- A saved report that shows the site could not be read is a failed scan.
+    v_unreachable := r->>'outcome'='failed' or not exists(
+      select 1 from jsonb_array_elements(r->'pages') page
+       where page->>'is_resource' is distinct from 'true' and page->>'status' ~ '^2[0-9]{2}$');
+    update public.site_scans set state=case when v_unreachable then 'failed' else 'done' end,
+      error=case when v_unreachable then 'site_unreachable' end, finished_at=now()
+     where id=v_scan.id;
+  end if;
+  return jsonb_build_object('delivery_id',p_delivery_id,'sha256',p_sha256,'accepted',true);
+end $$;
+revoke all on function public.commit_seosmith_audit_v4(text,uuid,text,text,text,text) from public,anon,authenticated,service_role;
+grant execute on function public.commit_seosmith_audit_v4(text,uuid,text,text,text,text) to service_role;
