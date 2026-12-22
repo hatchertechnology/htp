@@ -24,6 +24,7 @@ mod provider_oauth;
 mod providers;
 mod repositories;
 mod rum_ingest;
+mod rum_read;
 mod rum_settings;
 mod s14_worker;
 pub mod search;
@@ -151,6 +152,10 @@ pub fn app_with_capabilities(
                 websites.forms_notification_client(),
                 websites.forms_reader(),
             ),
+        ))
+        .merge(rum_read::router(
+            websites.clone(),
+            rum.as_ref().map(|rum| rum.o2.clone()),
         ))
         .merge(rum_settings::router(
             websites.clone(),
