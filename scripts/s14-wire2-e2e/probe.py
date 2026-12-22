@@ -22,7 +22,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 raw = Path(report_file).read_text()
 old = json.loads(raw)['request']['request_id']
-new = str(uuid.uuid4())
+new = str(uuid.UUID(os.environ['DELIVERY_ID']))  # HTP must have a running scan with this id
 if raw.count(old) != 1:
     raise SystemExit('request ID does not have exactly one occurrence')
 raw = raw.replace(old, new)
