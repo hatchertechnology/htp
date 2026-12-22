@@ -25,6 +25,7 @@ mod repositories;
 mod s14_worker;
 pub mod search;
 mod seosmith;
+pub mod telemetry;
 pub mod websites;
 
 use axum::{Json, Router, middleware, routing::get};

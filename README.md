@@ -126,6 +126,10 @@ curl --fail https://htp-api.hatchtech.dev/
 cargo run -p htp-cli -- --url https://htp-api.hatchtech.dev/
 ```
 
+The API, the functions and the gateway send traces, metrics and logs with
+OpenTelemetry when their `OTEL_*` settings are present; see
+[docs/telemetry.md](docs/telemetry.md).
+
 ## MCP endpoint
 
 The API exposes Streamable HTTP MCP at `/mcp` using the

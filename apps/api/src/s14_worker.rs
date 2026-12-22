@@ -104,7 +104,9 @@ fn service_key_for(gate: Option<&str>, key: Option<&str>) -> Option<String> {
     }
     let key = key.filter(|k| !k.is_empty());
     if key.is_none() {
-        eprintln!("{GATE_ENV}=true but {SERVICE_KEY_ENV} is missing; policy route stays closed");
+        tracing::warn!(
+            "{GATE_ENV}=true but {SERVICE_KEY_ENV} is missing; policy route stays closed"
+        );
     }
     key.map(str::to_owned)
 }
