@@ -1,5 +1,6 @@
 use super::*;
-use axum::{body::Body, http::Request as HttpRequest};
+use crate::worker_auth::service_key_for;
+use axum::{Json, body::Body, http::Request as HttpRequest};
 use futures_util::stream;
 use htp_s14_receiver::VALIDATOR_REVISION;
 use std::sync::{
@@ -22,9 +23,9 @@ const TOKEN: &str = "Bearer xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
 struct Upstream {
     calls: Arc<Mutex<Vec<(HeaderMap, Value)>>>,
     reply: Arc<Mutex<(u16, Value)>>,
-    /// Token lookups (`seosmith_bindings`): headers and raw query.
+    /// Token lookups (`seosmith_workers`): headers and raw query.
     lookups: Arc<Mutex<Vec<(HeaderMap, String)>>>,
-    binding: Arc<Mutex<(u16, Value)>>,
+    worker: Arc<Mutex<(u16, Value)>>,
 }
 
 impl Upstream {
@@ -33,11 +34,11 @@ impl Upstream {
             calls: Arc::default(),
             reply: Arc::new(Mutex::new((status, body))),
             lookups: Arc::default(),
-            binding: Arc::new(Mutex::new((200, json!([{"website_id": Uuid::nil()}])))),
+            worker: Arc::new(Mutex::new((200, json!([{"id": Uuid::nil()}])))),
         }
     }
-    fn binding_replies(&self, status: u16, body: Value) {
-        *self.binding.lock().unwrap() = (status, body);
+    fn worker_replies(&self, status: u16, body: Value) {
+        *self.worker.lock().unwrap() = (status, body);
     }
     async fn serve(&self) -> String {
         let me = self.clone();
@@ -55,7 +56,7 @@ impl Upstream {
                 }),
             )
             .route(
-                "/rest/v1/seosmith_bindings",
+                "/rest/v1/seosmith_workers",
                 axum::routing::get(
                     move |headers: HeaderMap, axum::extract::RawQuery(query): axum::extract::RawQuery| {
                         let me = lookup.clone();
@@ -64,7 +65,7 @@ impl Upstream {
                                 .lock()
                                 .unwrap()
                                 .push((headers, query.unwrap_or_default()));
-                            let (status, body) = me.binding.lock().unwrap().clone();
+                            let (status, body) = me.worker.lock().unwrap().clone();
                             (StatusCode::from_u16(status).unwrap(), Json(body))
                         }
                     },
@@ -84,12 +85,18 @@ fn receipt(id: Uuid, sha: &str) -> Value {
     json!({"delivery_id": id, "sha256": sha, "accepted": true})
 }
 
+fn auth(url: &str, service_key: Option<String>) -> Arc<WorkerAuth> {
+    Arc::new(WorkerAuth::new(
+        WebsiteStore::new(url, "publishable"),
+        service_key,
+    ))
+}
+
 fn state(url: &str) -> State14 {
     State14 {
         store: WebsiteStore::new(url, "publishable"),
-        service_key: Some(SERVICE_KEY.into()),
+        auth: auth(url, Some(SERVICE_KEY.into())),
         intake: Arc::new(Semaphore::new(1)),
-        lookup: Arc::new(Semaphore::new(4)),
         request_budget: Duration::from_secs(120),
         body_deadline: Duration::from_secs(60),
         permit: Arc::new(Semaphore::new(1)),
@@ -156,7 +163,7 @@ async fn gate_off_is_503_without_polling_the_body() {
         ))))
     }));
     let mut closed = state("http://127.0.0.1:1");
-    closed.service_key = None;
+    closed.auth = auth("http://127.0.0.1:1", None);
     let response = router_with(closed)
         .oneshot(
             HttpRequest::builder()
@@ -543,6 +550,16 @@ async fn database_errors_follow_the_h2_contract() {
 }
 
 #[tokio::test]
+async fn scan_not_active_is_409_and_scan_mismatch_is_422() {
+    let (status, body) = database_says(500, "scan_not_active", "55000").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body, json!({"error": "scan_not_active"}));
+    let (status, body) = database_says(400, "scan_mismatch", "22023").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body, json!({"error": "semantic_mismatch", "stage": "scan"}));
+}
+
+#[tokio::test]
 async fn evidence_invalid_carries_only_a_sanitised_detail() {
     let (id, _, body) = envelope(FIXTURE);
     let upstream = Upstream::replying(
@@ -742,7 +759,10 @@ async fn a_gate_that_resolves_closed_never_polls_the_body_end_to_end() {
         ))))
     }));
     let mut closed = state("http://127.0.0.1:1");
-    closed.service_key = service_key_for(Some("TRUE"), Some(SERVICE_KEY));
+    closed.auth = auth(
+        "http://127.0.0.1:1",
+        service_key_for(Some("TRUE"), Some(SERVICE_KEY)),
+    );
     let mut request = post_request(Uuid::new_v4(), Vec::new());
     *request.body_mut() = body;
     let response = router_with(closed).oneshot(request).await.unwrap();
@@ -756,7 +776,7 @@ async fn a_gate_that_resolves_open_serves_the_route() {
     let upstream = Upstream::replying(200, receipt(id, &sha));
     let url = upstream.serve().await;
     let mut open = state(&url);
-    open.service_key = service_key_for(Some("true"), Some(SERVICE_KEY));
+    open.auth = auth(&url, service_key_for(Some("true"), Some(SERVICE_KEY)));
     let response = router_with(open)
         .oneshot(post_request(id, body))
         .await
@@ -795,7 +815,7 @@ fn counting(_: &[u8], _: Instant) -> Result<Admitted, AdmissionError> {
 #[tokio::test]
 async fn an_unknown_token_is_403_before_admit_and_holds_no_permit() {
     let upstream = Upstream::replying(200, json!({}));
-    upstream.binding_replies(200, json!([]));
+    upstream.worker_replies(200, json!([]));
     let url = upstream.serve().await;
     let (id, _, body) = envelope(FIXTURE);
     let mut known = state(&url);
@@ -821,12 +841,13 @@ async fn an_unknown_token_is_403_before_admit_and_holds_no_permit() {
         )));
         assert_eq!(lookups[0].0["apikey"], SERVICE_KEY);
         assert!(!lookups[0].1.contains("xxxxxxxx"));
+        assert!(lookups[0].1.contains("select=id"));
     }
     // With the validation slot busy, a bogus token still gets its 403, not 429.
-    upstream.binding_replies(200, json!([{"website_id": Uuid::nil()}]));
+    upstream.worker_replies(200, json!([{"id": Uuid::nil()}]));
     let busy_run = tokio::spawn(app.clone().oneshot(post_request(id, body.clone())));
     tokio::time::sleep(Duration::from_millis(150)).await;
-    upstream.binding_replies(200, json!([]));
+    upstream.worker_replies(200, json!([]));
     let bogus = app.clone().oneshot(post_request(id, body)).await.unwrap();
     assert_eq!(bogus.status(), StatusCode::FORBIDDEN);
     busy_run.await.unwrap().unwrap();
@@ -835,7 +856,7 @@ async fn an_unknown_token_is_403_before_admit_and_holds_no_permit() {
 #[tokio::test]
 async fn a_failing_token_lookup_is_retryable_not_a_verdict() {
     let upstream = Upstream::replying(200, json!({}));
-    upstream.binding_replies(500, json!({"message": "boom"}));
+    upstream.worker_replies(500, json!({"message": "boom"}));
     let url = upstream.serve().await;
     let (id, _, body) = envelope(FIXTURE);
     let response = router_with(state(&url))
@@ -871,11 +892,11 @@ async fn a_busy_intake_is_503_at_once_and_the_body_is_not_polled() {
 
 #[tokio::test]
 async fn a_full_lookup_cap_is_503_busy_with_no_outbound_call() {
-    let upstream = Upstream::replying(200, json!([{"website_id": Uuid::new_v4()}]));
+    let upstream = Upstream::replying(200, json!([{"id": Uuid::new_v4()}]));
     let url = upstream.serve().await;
     let held = state(&url);
     let slots: Vec<_> = (0..4)
-        .map(|_| held.lookup.clone().try_acquire_owned().unwrap())
+        .map(|_| held.auth.lookup.clone().try_acquire_owned().unwrap())
         .collect();
     let response = router_with(held)
         .oneshot(post_request(Uuid::new_v4(), Vec::new()))

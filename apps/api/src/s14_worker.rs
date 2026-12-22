@@ -17,26 +17,28 @@
 //! Intake: a route-local permit (one) is taken with `try_acquire` before the
 //! body is read, so at most one envelope is buffered at a time on the 256 MB
 //! VM; a busy route answers 503 `busy` at once. The worker token is checked
-//! against its binding before the intake permit and before admit, so a bogus
-//! token holds neither permit.
+//! against `seosmith_workers` before the intake permit and before admit, so a
+//! bogus token holds neither permit.
 //!
-//! Gate: `HTP_S14_ADMISSION=true`. When it is anything else the route answers
-//! 503 without reading the body. This route is the only caller of the service
-//! key for report ingestion; the legacy `/audits` route never sees it.
-use crate::websites::{CommitV4, CommitV4Error, WebsiteStore};
+//! The gate and that check live in `worker_auth`. This route is the only caller
+//! of the service key for report ingestion; the legacy `/audits` route never
+//! sees it.
+use crate::{
+    websites::{CommitV4, CommitV4Error, WebsiteStore},
+    worker_auth::{TOKEN_CHECK_TIMEOUT, WorkerAuth, busy, error, hex_sha256, reply},
+};
 use axum::{
-    Json, Router,
+    Router,
     body::Body,
     extract::{Request, State},
     http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::Response,
     routing::post,
 };
 use futures_util::StreamExt;
 use htp_s14_receiver::{AdmissionError, Admitted, InspectionError, MAX_REPORT_BYTES, admit};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -45,9 +47,6 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 pub(crate) const PATH: &str = "/integrations/seosmith/policy-audits";
-/// Gate environment variable. Only the exact value `true` opens the route.
-pub(crate) const GATE_ENV: &str = "HTP_S14_ADMISSION";
-const SERVICE_KEY_ENV: &str = "SUPABASE_SERVICE_ROLE_KEY";
 /// The whole envelope (delivery id, digest, JSON-escaped report).
 const ENVELOPE_LIMIT: usize = 32 * 1024 * 1024;
 /// Receiver deadline, inside the outer timeout.
@@ -60,10 +59,6 @@ const REQUEST_BUDGET: Duration = Duration::from_secs(28);
 /// inside it, else every retry is 503 `body_timeout`. X measures the producer's
 /// upload speed before the gate opens (haiku recheck, N-MINOR-2).
 const BODY_DEADLINE: Duration = Duration::from_secs(8);
-const TOKEN_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
-/// Concurrent pre-admit token lookups. Bogus bearers hold no other permit, so
-/// this bounds the outbound work they can drive (haiku recheck, N-MAJOR-1).
-const LOOKUP_SLOTS: usize = 4;
 /// Admit never eats into this much time for the commit.
 const COMMIT_RESERVE: Duration = Duration::from_secs(8);
 
@@ -71,12 +66,9 @@ type Validator = fn(&[u8], Instant) -> Result<Admitted, AdmissionError>;
 
 struct State14 {
     store: WebsiteStore,
-    /// `Some(key)` only when the gate is open and the service key is present.
-    service_key: Option<String>,
+    auth: Arc<WorkerAuth>,
     /// One envelope buffered at a time (held while the body is read and parsed).
     intake: Arc<Semaphore>,
-    /// Caps concurrent token lookups; `try_acquire`, 503 `busy` when full.
-    lookup: Arc<Semaphore>,
     request_budget: Duration,
     body_deadline: Duration,
     /// One validation at a time. The owned permit moves into the blocking
@@ -95,32 +87,11 @@ struct Envelope {
     report_json: String,
 }
 
-/// The gate predicate: the route is open only for the exact value `true` and a
-/// non-empty service key. Anything else (unset, `TRUE`, `1`, `true `, empty key)
-/// is closed.
-fn service_key_for(gate: Option<&str>, key: Option<&str>) -> Option<String> {
-    if gate != Some("true") {
-        return None;
-    }
-    let key = key.filter(|k| !k.is_empty());
-    if key.is_none() {
-        tracing::warn!(
-            "{GATE_ENV}=true but {SERVICE_KEY_ENV} is missing; policy route stays closed"
-        );
-    }
-    key.map(str::to_owned)
-}
-
-pub(crate) fn router(store: WebsiteStore) -> Router {
-    let service_key = service_key_for(
-        std::env::var(GATE_ENV).ok().as_deref(),
-        std::env::var(SERVICE_KEY_ENV).ok().as_deref(),
-    );
+pub(crate) fn router(store: WebsiteStore, auth: Arc<WorkerAuth>) -> Router {
     router_with(State14 {
         store,
-        service_key,
+        auth,
         intake: Arc::new(Semaphore::new(1)),
-        lookup: Arc::new(Semaphore::new(LOOKUP_SLOTS)),
         request_budget: REQUEST_BUDGET,
         body_deadline: BODY_DEADLINE,
         permit: Arc::new(Semaphore::new(1)),
@@ -134,14 +105,6 @@ fn router_with(state: State14) -> Router {
     Router::new()
         .route(PATH, post(handle))
         .with_state(Arc::new(state))
-}
-
-fn reply(status: StatusCode, body: Value) -> Response {
-    (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
-}
-
-fn error(status: StatusCode, name: &str) -> Response {
-    reply(status, json!({"error": name}))
 }
 
 fn admission_response(failure: AdmissionError) -> Response {
@@ -179,26 +142,13 @@ fn commit_response(failure: CommitV4Error) -> Response {
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({"error": "semantic_mismatch", "stage": "binding"}),
         ),
+        CommitV4Error::ScanNotActive => error(StatusCode::CONFLICT, "scan_not_active"),
+        CommitV4Error::ScanMismatch => reply(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"error": "semantic_mismatch", "stage": "scan"}),
+        ),
         CommitV4Error::Unavailable => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
-}
-
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .filter(|s| s.len() >= 32 && s.len() <= 512)
-}
-
-fn hex_sha256(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut out, b| {
-            let _ = write!(out, "{b:02x}");
-            out
-        })
 }
 
 /// The envelope, read with a hard 32 MiB cap whether or not a length is declared.
@@ -225,14 +175,6 @@ async fn read_limited(
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
-}
-
-fn busy(status: StatusCode) -> Response {
-    let mut response = error(status, "busy");
-    response
-        .headers_mut()
-        .insert(header::RETRY_AFTER, header::HeaderValue::from_static("5"));
-    response
 }
 
 /// Intake: the route-local permit, the bounded body read, and every envelope
@@ -307,38 +249,18 @@ async fn read_envelope(
 async fn handle(State(state): State<Arc<State14>>, request: Request) -> Response {
     let started = Instant::now();
     let left = |cap: Duration| cap.min(state.request_budget.saturating_sub(started.elapsed()));
-    // Closed gate: answer before the body is touched.
-    let Some(service_key) = state.service_key.as_deref() else {
-        return error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "policy_receiver_unavailable",
-        );
-    };
     let (parts, body) = request.into_parts();
-    let Some(token) = bearer(&parts.headers) else {
-        return StatusCode::UNAUTHORIZED.into_response();
+    // Gate and credential first: a closed gate or a bogus token never takes the
+    // intake or validation slot and never buffers a body. The one indexed lookup
+    // runs on the pooled client under its own small cap.
+    let (service_key, token) = match state
+        .auth
+        .check(&parts.headers, left(TOKEN_CHECK_TIMEOUT))
+        .await
+    {
+        Ok(credential) => credential,
+        Err(response) => return response,
     };
-    // Credential first: a bogus token never takes the intake or validation
-    // slot and never buffers a body. Its one indexed lookup runs on the pooled
-    // client under its own small cap. A disabled binding still passes on
-    // purpose (H2 replays committed deliveries before checking `enabled`).
-    let Ok(lookup) = state.lookup.clone().try_acquire_owned() else {
-        return busy(StatusCode::SERVICE_UNAVAILABLE);
-    };
-    let found = state
-        .store
-        .seosmith_binding_exists(
-            service_key,
-            &hex_sha256(token.as_bytes()),
-            left(TOKEN_CHECK_TIMEOUT),
-        )
-        .await;
-    drop(lookup);
-    match found {
-        Ok(true) => {}
-        Ok(false) => return commit_response(CommitV4Error::InvalidWorker),
-        Err(failure) => return commit_response(failure),
-    }
     let envelope = match read_envelope(&state, &parts.headers, body, started).await {
         Ok(envelope) => envelope,
         Err(response) => return *response,
@@ -373,7 +295,7 @@ async fn handle(State(state): State<Arc<State14>>, request: Request) -> Response
         return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
     };
     let commit = CommitV4 {
-        p_token: token,
+        p_token: &token,
         p_delivery_id: envelope.delivery_id,
         p_sha256: &envelope.sha256,
         p_report_json: &report,

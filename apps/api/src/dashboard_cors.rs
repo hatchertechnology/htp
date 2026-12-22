@@ -161,6 +161,7 @@ fn dashboard_methods(path: &str) -> Option<&'static str> {
         }
         "business/location" | "analytics/property" => return (site.len() == 36).then_some("PUT"),
         "rum" => return (site.len() == 36).then_some("GET, PUT"),
+        "scans" => return (site.len() == 36).then_some("GET, POST"),
         "rum/summary" | "rum/pages" | "rum/errors" | "rum/forms" => {
             return (site.len() == 36).then_some("GET");
         }
@@ -495,6 +496,25 @@ mod tests {
             &format!("{audits}/import/"),
         ] {
             assert!(dashboard_methods(path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn covers_scan_request_and_status_but_not_the_scanner_routes() {
+        let site = "00000000-0000-0000-0000-000000000001";
+        let scan = "00000000-0000-0000-0000-000000000002";
+        assert_eq!(
+            dashboard_methods(&format!("/websites/{site}/scans")),
+            Some("GET, POST")
+        );
+        for path in [
+            format!("/websites/{}/scans", site.replace('-', "")),
+            format!("/websites/{site}/scans/x"),
+            "/integrations/seosmith/scans/claim".to_owned(),
+            format!("/integrations/seosmith/scans/{scan}/report"),
+            format!("/integrations/seosmith/scans/{scan}/fail"),
+        ] {
+            assert!(dashboard_methods(&path).is_none(), "{path}");
         }
     }
 
