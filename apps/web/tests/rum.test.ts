@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { formatMs, formatRate, loadRum, rumPath, rumRange, rumShape, vitalRating } from '../shared/utils/rum'
+import { formatMs, formatRate, loadRum, rumPath, rumRange, rumPeriod, rumShape, vitalRating } from '../shared/utils/rum'
 
 afterEach(() => { vi.useRealTimers() })
 
@@ -118,5 +118,14 @@ describe('answers with the wrong shape', () => {
   it('hides the pane rather than render a body that fails the check', async () => {
     expect(await loadRum(async () => ({ available: true }), '/x', { valid: rumShape.summary })).toEqual({ kind: 'hidden' })
     expect(await loadRum(async () => summary, '/x', { valid: rumShape.summary })).toEqual({ kind: 'ready', data: summary })
+  })
+})
+
+describe('rumPeriod', () => {
+  it('names the days actually asked for', () => {
+    expect(rumPeriod('2026-12-01', '2026-12-07')).toBe('2026-12-01 to 2026-12-07 UTC')
+  })
+  it('says so when a longer selection was cut', () => {
+    expect(rumPeriod('2026-09-01', '2026-12-07')).toBe('2026-11-07 to 2026-12-07 UTC (newest 31 days)')
   })
 })

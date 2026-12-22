@@ -475,3 +475,75 @@ async fn failures_are_not_cached() {
     let (_, body, _) = h.get(&format!("/websites/{MINE}/rum/forms?{RANGE}")).await;
     assert_eq!(body["available"], true);
 }
+
+/// A store without the named columns, which it reports one at a time, and
+/// which fails outright while `down` is set.
+async fn sparse_store(absent: &'static [&'static str], down: Arc<AtomicUsize>) -> String {
+    serve(Router::new().route(
+        "/api/default/_search",
+        post(move |Json(body): Json<Value>| {
+            let down = down.clone();
+            async move {
+                if down.load(Ordering::SeqCst) == 1 {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})));
+                }
+                // Long enough for concurrent queries to overlap.
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                let sql = body["query"]["sql"].as_str().unwrap().to_owned();
+                if let Some(name) = absent.iter().find(|name| sql.contains(**name)) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"code": 20004, "message": format!("unknown field '{name}'")})),
+                    );
+                }
+                let row = json!({"path": "/a", "views": 4, "sessions": 2, "errors": 0,
+                    "day": "2026-12-01T00:00:00", "lcp": 1_000_000_000});
+                (StatusCode::OK, Json(json!({"hits": [row]})))
+            }
+        }),
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn a_missing_vital_column_leaves_the_rest() {
+    let url = sparse_store(
+        &["view_interaction_to_next_paint", "view_first_byte"],
+        Arc::default(),
+    )
+    .await;
+    let o2 = O2Client::for_test(&url);
+    let summary = build_summary(&o2, mine(), 0, 1).await.ok().unwrap();
+    assert_eq!(summary["views"], 4);
+    assert_eq!(summary["vitals"]["lcp_ms"], 1000.0);
+    assert_eq!(summary["vitals"]["inp_ms"], Value::Null);
+    let pages = build_pages(&o2, mine(), 0, 1).await.ok().unwrap();
+    assert_eq!(pages["pages"][0]["views"], 4);
+    assert_eq!(pages["pages"][0]["lcp_ms"], 1000.0);
+
+    let url = sparse_store(&["view_largest_contentful_paint"], Arc::default()).await;
+    let summary = build_summary(&O2Client::for_test(&url), mine(), 0, 1)
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(summary["daily"][0]["views"], 4);
+}
+
+#[tokio::test]
+async fn the_first_load_after_an_outage_succeeds() {
+    let down = Arc::new(AtomicUsize::new(1));
+    let url = sparse_store(&[], down.clone()).await;
+    let o2 = O2Client::for_test(&url).with_open_period(Duration::from_millis(50));
+    for build in 0..2 {
+        down.store(1, Ordering::SeqCst);
+        assert!(build_summary(&o2, mine(), 0, 1).await.is_err());
+        assert!(o2.read_breaker_open());
+        down.store(0, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        if build == 0 {
+            assert!(build_summary(&o2, mine(), 0, 1).await.is_ok());
+        } else {
+            assert!(build_errors(&o2, mine(), 0, 1).await.is_ok());
+        }
+    }
+}

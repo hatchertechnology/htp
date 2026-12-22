@@ -26,6 +26,7 @@ describe('RealUserMonitoring.vue', () => {
     expect(source.match(/ws\.request/g)?.length).toBe(1)
     expect(source).toMatch(/loadRum</)
     expect(source).toMatch(/valid: rumShape\[part\]/)
+    expect(source).toMatch(/rumPeriod\(start\.value, end\.value\)/)
   })
 })
 

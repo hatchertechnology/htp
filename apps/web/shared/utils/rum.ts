@@ -102,6 +102,12 @@ export function rumRange(start: string, end: string): RumRange | null {
   return { from: instant(Math.max(first, to - MAX_DAYS * DAY)), to: instant(to) }
 }
 
+/** The days `rumRange` asks for, in words. */
+export function rumPeriod(start: string, end: string): string {
+  const from = rumRange(start, end)?.from.slice(0, 10) ?? start
+  return `${from} to ${end} UTC${from === start ? '' : ` (newest ${MAX_DAYS} days)`}`
+}
+
 export function rumPath(websiteId: string, part?: RumPart, range?: RumRange): string {
   const base = `/api/websites/${websiteId}/rum`
   if (!part) return base

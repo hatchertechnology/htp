@@ -173,13 +173,59 @@ struct Unavailable;
 fn settle(result: Result<Vec<Value>, O2Error>) -> Result<Vec<Value>, Unavailable> {
     match result {
         Ok(rows) => Ok(rows),
-        Err(O2Error::MissingColumn) => Ok(Vec::new()),
+        Err(O2Error::MissingColumn | O2Error::MissingField(_)) => Ok(Vec::new()),
         Err(error) => {
             if error != O2Error::Open {
                 tracing::warn!(reason = error.label(), "RUM read failed");
             }
             Err(Unavailable)
         }
+    }
+}
+
+/// Runs a query, leaving out each measurement the store has no column for.
+async fn search(
+    o2: &O2Client,
+    sql: &str,
+    start: i64,
+    end: i64,
+    size: u32,
+) -> Result<Vec<Value>, O2Error> {
+    let mut sql = sql.to_owned();
+    loop {
+        match o2.search(&sql, start, end, size).await {
+            Err(O2Error::MissingField(name)) if sql.contains(&format!("max({name})")) => {
+                sql = sql.replace(&format!("max({name})"), "max(CAST(NULL AS DOUBLE))");
+            }
+            result => return result,
+        }
+    }
+}
+
+/// The first of several queries, sent alone when the breaker would refuse the
+/// others until one succeeds. Otherwise the first load after an outage fails.
+async fn probe(
+    o2: &O2Client,
+    sql: &str,
+    start: i64,
+    end: i64,
+    size: u32,
+) -> Option<Result<Vec<Value>, O2Error>> {
+    if o2.read_breaker_open() {
+        Some(search(o2, sql, start, end, size).await)
+    } else {
+        None
+    }
+}
+
+/// The probe's result, or the query itself when no probe was needed.
+async fn first(
+    probed: Option<Result<Vec<Value>, O2Error>>,
+    query: impl Future<Output = Result<Vec<Value>, O2Error>>,
+) -> Result<Vec<Value>, O2Error> {
+    match probed {
+        Some(result) => result,
+        None => query.await,
     }
 }
 
@@ -226,11 +272,15 @@ async fn build_summary(o2: &O2Client, id: Uuid, start: i64, end: i64) -> Built {
         sql::error_count(id),
         sql::daily(id),
     ];
+    let probed = probe(o2, &queries[0], start, end, 1).await;
+    if let Some(Err(error)) = probed {
+        settle(Err(error))?;
+    }
     let (counts, vitals, errors, daily) = tokio::join!(
-        o2.search(&queries[0], start, end, 1),
-        o2.search(&queries[1], start, end, 1),
-        o2.search(&queries[2], start, end, 1),
-        o2.search(&queries[3], start, end, 64),
+        first(probed, search(o2, &queries[0], start, end, 1)),
+        search(o2, &queries[1], start, end, 1),
+        search(o2, &queries[2], start, end, 1),
+        search(o2, &queries[3], start, end, 64),
     );
     let (counts, vitals, errors, daily) = (
         settle(counts)?,
@@ -259,7 +309,7 @@ async fn build_summary(o2: &O2Client, id: Uuid, start: i64, end: i64) -> Built {
 }
 
 async fn build_pages(o2: &O2Client, id: Uuid, start: i64, end: i64) -> Built {
-    let rows = settle(o2.search(&sql::pages(id), start, end, 25).await)?;
+    let rows = settle(search(o2, &sql::pages(id), start, end, 25).await)?;
     Ok(json!({"pages": rows.iter().map(|row| json!({
         "path": text(row, "path", 512),
         "views": count(Some(row), "views"),
@@ -271,9 +321,13 @@ async fn build_pages(o2: &O2Client, id: Uuid, start: i64, end: i64) -> Built {
 
 async fn build_errors(o2: &O2Client, id: Uuid, start: i64, end: i64) -> Built {
     let queries = [sql::error_groups(id), sql::recent_errors(id)];
+    let probed = probe(o2, &queries[0], start, end, 25).await;
+    if let Some(Err(error)) = probed {
+        settle(Err(error))?;
+    }
     let (groups, recent) = tokio::join!(
-        o2.search(&queries[0], start, end, 25),
-        o2.search(&queries[1], start, end, 50),
+        first(probed, search(o2, &queries[0], start, end, 25)),
+        search(o2, &queries[1], start, end, 50),
     );
     let (groups, recent) = (settle(groups)?, settle(recent)?);
     Ok(json!({

@@ -354,3 +354,12 @@ fn tls_name_replaces_the_host_but_keeps_the_port() {
     assert!(endpoint("not a url", None).is_none());
     assert!(endpoint("ftp://x", None).is_none());
 }
+
+#[test]
+fn plain_http_is_for_this_machine_only() {
+    assert!(endpoint("http://o2.example.test:5080", None).is_none());
+    assert!(endpoint("http://o2.example.test", Some("o2.example.test")).is_none());
+    assert!(endpoint("http://127.0.0.1:5080", None).is_some());
+    assert!(endpoint("http://localhost:5080", None).is_some());
+    assert!(endpoint("https://o2.example.test", None).is_some());
+}

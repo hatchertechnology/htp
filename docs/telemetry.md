@@ -52,8 +52,8 @@ to the RUM store, not to the collector.
 | `htp.rum.batches` | Batches received, by `outcome`: `forwarded`, `upstream_failed`, `dropped_rate` (per-website limit), `dropped_busy` (too many in flight), `dropped_open` (store breaker open), `dropped_track` (not a RUM batch), `dropped_empty` (no usable line), `dropped_lookup` (data API unreachable) |
 | `htp.rum.events` | Events forwarded to the store |
 
-A steady `dropped_open` or `upstream_failed` means the store is unreachable:
-visitors and the dashboard are unaffected, but the events are lost.
+A steady `dropped_open` or `upstream_failed` means batches are not reaching the
+store: it is down, unreachable, or refusing the API's token. Visitors and the dashboard are unaffected, but the events are lost.
 
 ## What is never recorded
 

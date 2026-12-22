@@ -864,3 +864,39 @@ fn rewrite_stops_inventing_columns_once_the_registry_is_full() {
     assert_eq!(value["view"], json!({"a": 9}));
     assert_eq!(value["htp_website_id"], SITE_ID);
 }
+
+#[test]
+fn rejected_events_do_not_use_up_field_names() {
+    let registry = FieldRegistry::new(300);
+    let junk: Vec<String> = (0..6)
+        .map(|line| {
+            let keys: serde_json::Map<String, Value> = (0..=MAX_LEAVES)
+                .map(|n| (format!("junk_{line}_{n}"), json!(n)))
+                .collect();
+            json!({"type": "view", "view": keys}).to_string()
+        })
+        .collect();
+    let (_, kept) = rewrite_batch(&junk.join("\n"), &site(), None, &registry);
+    assert_eq!(kept, 0);
+    let real = json!({"type": "view", "view": {"id": "v", "url": "https://www.example.com/a"}});
+    let (out, _) = rewrite_batch(&real.to_string(), &site(), None, &registry);
+    let value: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(value["view"], real["view"]);
+}
+
+#[test]
+fn arrays_cannot_carry_field_names_past_the_checks() {
+    let line = json!({"type": "action", "action": {
+        "frustration": {"type": ["dead_click", "rage_click"]},
+        "list": [{"bad key;": 1}],
+        "nested": [[{"x": 1}]]
+    }})
+    .to_string();
+    let (out, kept) = rewrite(&line, &site(), None);
+    assert_eq!(kept, 1);
+    let value: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        value["action"],
+        json!({"frustration": {"type": ["dead_click", "rage_click"]}})
+    );
+}

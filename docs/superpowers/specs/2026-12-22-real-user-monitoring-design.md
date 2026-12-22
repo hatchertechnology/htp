@@ -299,7 +299,8 @@ someone with a script can post invented events for a website that has the
 feature on. This is true of every browser analytics tag. It is accepted for
 this version: the per-key rate limit bounds the volume, the data is used for
 performance trends and not for billing or security, and the owner can turn
-the feature off and on to stop serving a key. Signed short-lived tokens are
+the feature off to stop collection (within a minute, the key lookup's cache
+time). Turning it on again keeps the same key, so it does not revoke one. Signed short-lived tokens are
 the next step if it is ever abused.
 
 ### 9. Retention and deletion

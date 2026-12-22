@@ -79,7 +79,7 @@ impl Breaker {
         }
     }
 
-    #[cfg(test)]
+    /// Not closed: refusing, or waiting for a probe to succeed.
     pub(crate) fn is_open(&self) -> bool {
         self.state
             .lock()
@@ -98,7 +98,19 @@ pub(crate) enum O2Error {
     Status(u16),
     Body,
     MissingColumn,
+    /// One of `OPTIONAL_COLUMNS` does not exist yet; the rest may.
+    MissingField(&'static str),
 }
+
+/// Measurements a browser may never report, so the store may have no such
+/// column although it has events.
+const OPTIONAL_COLUMNS: [&str; 5] = [
+    "view_largest_contentful_paint",
+    "view_interaction_to_next_paint",
+    "view_cumulative_layout_shift",
+    "view_first_contentful_paint",
+    "view_first_byte",
+];
 
 impl O2Error {
     pub(crate) fn label(self) -> &'static str {
@@ -108,7 +120,7 @@ impl O2Error {
             Self::Transport => "transport",
             Self::Status(_) => "status",
             Self::Body => "body",
-            Self::MissingColumn => "no_data",
+            Self::MissingColumn | Self::MissingField(_) => "no_data",
         }
     }
 }
@@ -140,10 +152,13 @@ pub(crate) fn endpoint(
     tls_name: Option<&str>,
 ) -> Option<(String, Option<(String, String)>)> {
     let parsed = Url::parse(url).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
+    let host = parsed.host_str()?;
+    // Every request carries a credential, so plain http is for this machine
+    // only (the local stack and tests).
+    let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && local) {
         return None;
     }
-    let host = parsed.host_str()?;
     let port = parsed
         .port()
         .map(|port| format!(":{port}"))
@@ -229,6 +244,13 @@ impl O2Client {
     }
 
     #[cfg(test)]
+    pub(crate) fn with_open_period(mut self, open_for: Duration) -> Self {
+        self.read = Arc::new(Breaker::new(self.read.threshold, open_for));
+        self
+    }
+
+    /// While this is true at most one query gets through, so a caller with
+    /// several must send one alone first.
     pub(crate) fn read_breaker_open(&self) -> bool {
         self.read.is_open()
     }
@@ -314,7 +336,15 @@ impl O2Client {
                 .and_then(Value::as_i64)
                 .is_some_and(|code| NO_DATA_CODES.contains(&code))
         {
-            return Err(O2Error::MissingColumn);
+            let message = parsed
+                .as_ref()
+                .and_then(|value| value.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            return Err(OPTIONAL_COLUMNS
+                .into_iter()
+                .find(|name| message.contains(&format!("'{name}'")))
+                .map_or(O2Error::MissingColumn, O2Error::MissingField));
         }
         if !status.is_success() {
             return Err(O2Error::Status(status.as_u16()));
@@ -339,7 +369,7 @@ fn transport(error: &reqwest::Error) -> O2Error {
 /// must not close the store to everyone.
 fn is_fault(error: Option<O2Error>) -> bool {
     match error {
-        None | Some(O2Error::MissingColumn | O2Error::Open) => false,
+        None | Some(O2Error::MissingColumn | O2Error::MissingField(_) | O2Error::Open) => false,
         Some(O2Error::Status(status)) => status >= 500 || matches!(status, 401 | 403 | 429),
         Some(O2Error::Timeout | O2Error::Transport | O2Error::Body) => true,
     }

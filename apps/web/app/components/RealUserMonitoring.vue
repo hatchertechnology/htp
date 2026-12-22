@@ -4,7 +4,7 @@
 // simply not there. It has no error, loading or retry state by design.
 import { formatInstant } from '#shared/utils/local-time'
 import {
-  formatMs, formatRate, loadRum, rumPath, rumRange, rumShape, vitalRating,
+  formatMs, formatRate, loadRum, rumPath, rumPeriod, rumRange, rumShape, vitalRating,
   type RumErrors, type RumForms, type RumPages, type RumPart, type RumSummary, type RumVital,
 } from '#shared/utils/rum'
 
@@ -35,6 +35,7 @@ async function load() {
 watch(() => [ws.user.value?.id, ws.selectedId.value, start.value, end.value], () => { void load() }, { immediate: true })
 onBeforeUnmount(() => { generation++ })
 
+const period = computed(() => rumPeriod(start.value, end.value))
 const labels = { good: 'Good', 'needs-improvement': 'Needs improvement', poor: 'Poor' } as const
 const vitalNames: { key: RumVital; label: string }[] = [
   { key: 'lcp', label: 'Loading · LCP' },
@@ -59,7 +60,7 @@ const when = (iso: string | null) => iso ? formatInstant(iso) : '—'
 
 <template>
   <section v-if="summary" class="insight-section" aria-labelledby="rum-title">
-    <div class="analytics-section-heading"><div><h2 id="rum-title">Real users</h2><p>What visitors experienced, measured in their browsers · {{ start }} to {{ end }} UTC</p></div></div>
+    <div class="analytics-section-heading"><div><h2 id="rum-title">Real users</h2><p>What visitors experienced, measured in their browsers · {{ period }}</p></div></div>
     <div class="health-layout">
       <section class="report-panel"><header><h3>Visits</h3></header>
         <dl class="insight-totals">

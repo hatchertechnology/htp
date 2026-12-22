@@ -179,14 +179,18 @@ fn only_strings(value: Option<&mut Value>, allowed: &[(&str, usize)]) {
     });
 }
 
-/// Removes members with odd names or names the registry has no room for.
-/// `false` when the event is too deep or too wide to keep at all.
+/// Removes members with odd names, names the registry has no room for, and
+/// lists of anything but plain values (nothing reads them, and names inside
+/// them would escape these checks). New names go to `staged`, so an event
+/// that is then rejected uses up no room. `false` when the event is too deep
+/// or too wide to keep at all.
 fn prune(
     value: &mut Value,
     path: &mut String,
     depth: usize,
     leaves: &mut usize,
-    known: &mut std::collections::HashSet<String>,
+    known: &std::collections::HashSet<String>,
+    staged: &mut Vec<String>,
     cap: usize,
 ) -> bool {
     let Value::Object(map) = value else {
@@ -200,7 +204,10 @@ fn prune(
         if !fits {
             return true;
         }
-        if !plain_key(key) {
+        let nested_list = member
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item.is_object() || item.is_array()));
+        if !plain_key(key) || nested_list {
             return false;
         }
         let parent = path.len();
@@ -209,12 +216,17 @@ fn prune(
         }
         path.push_str(key);
         let keep = if member.is_object() {
-            fits = prune(member, path, depth + 1, leaves, known, cap);
+            fits = prune(member, path, depth + 1, leaves, known, staged, cap);
             true
         } else {
             *leaves += 1;
             fits = *leaves <= MAX_LEAVES;
-            known.contains(path.as_str()) || (known.len() < cap && known.insert(path.clone()))
+            let room = known.len() + staged.len() < cap;
+            let old = known.contains(path.as_str());
+            if !old && room {
+                staged.push(path.clone());
+            }
+            old || room
         };
         path.truncate(parent);
         keep
@@ -253,16 +265,19 @@ pub(crate) fn rewrite_batch(
         only_strings(event.get_mut("usr"), &[("anonymous_id", 100), ("id", 100)]);
         let mut event = Value::Object(event);
         let mut leaves = 0;
+        let mut staged = Vec::new();
         if !prune(
             &mut event,
             &mut String::new(),
             0,
             &mut leaves,
-            &mut known,
+            &known,
+            &mut staged,
             fields.cap,
         ) {
             continue;
         }
+        known.extend(staged);
         let Value::Object(mut event) = event else {
             continue;
         };
