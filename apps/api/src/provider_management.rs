@@ -86,10 +86,22 @@ async fn bounded(mut response: reqwest::Response, error: u16) -> Result<Value, u
     }
     serde_json::from_slice(&bytes).map_err(|_| error)
 }
+/// With an identity provider configured, one verifier is shared so its key and
+/// account caches are kept. Otherwise the Supabase Auth verifier is built from
+/// the environment on each call, as before.
+fn verifier() -> Result<crate::auth::SupabaseAuth, u16> {
+    static IDENTITY: std::sync::OnceLock<crate::auth::SupabaseAuth> = std::sync::OnceLock::new();
+    if std::env::var_os("HTP_IDENTITY_ISSUER").is_some() {
+        return Ok(IDENTITY
+            .get_or_init(crate::auth::SupabaseAuth::from_env)
+            .clone());
+    }
+    Ok(crate::auth::SupabaseAuth::new(&env("SUPABASE_URL")?))
+}
 async fn owner(headers: &HeaderMap) -> Result<uuid::Uuid, u16> {
     let token =
         crate::auth::bearer_token(headers).map_err(|e| e.into_response().status().as_u16())?;
-    crate::auth::SupabaseAuth::new(&env("SUPABASE_URL")?)
+    verifier()?
         .verify(token)
         .await
         .map(|u| u.id)
