@@ -305,6 +305,57 @@ accepts a test submission; scheduled sync runs.
 - The cluster allows 25 connections; 14 were in use before HTP connects.
   PostgREST and the API must stay within a handful, or the cluster is resized.
 
+## What was built (2026-12-21)
+
+The phases ran in order on one day. Where the result differs from the design
+above, this section is correct.
+
+**Platform.** `supabase/platform/baseline.sql` plus the unchanged migrations
+on stock PostgreSQL 17; PostgREST; a Caddy gateway that keeps `/rest/v1` and
+`/functions/v1/<name>`; the five functions as plain Deno processes; a
+scheduler container. `scripts/platform/stack.sh test` runs all of it locally
+and in CI (`.github/workflows/platform.yml`).
+
+**Keys.** The managed admin role may not store PostgREST settings on a role,
+so PostgREST reads its keys through a `db-pre-config` function from two
+tables: HTP's own signing keys and the provider's, which the scheduler copies
+every ten minutes. There is no separate key copy job.
+
+**Access is by granted role, not audience.** The provider adds HTP's audience
+to a token for any client that asks. The API and the database both require the
+HTP project role. Removing the role ends access (measured: API 403, data API
+401).
+
+**Agents get opaque tokens.** Automatically registered clients do not receive
+signed tokens. The API introspects them at the provider and continues with a
+five-minute token signed by HTP's own key. The database accepts a token that
+claims HTP as issuer only when it is signed with one of HTP's keys; a check
+found the provider's key was accepted for such a token, and the baseline now
+refuses it.
+
+**Hosting.** Images are public on GitHub's container registry (the
+DigitalOcean registry plan was full). One Cloudflare tunnel carries the API
+and data API hostnames; a load balancer is the unused fallback. Schedules:
+the scheduler container for the three functions, `pg_cron` from the
+maintenance database for the audit runner. No `pg_net`, no vault.
+
+**Cutover.** Data copied with ids kept. The owner's account is linked to
+their provider identity; the second account owns nothing and is stored
+unlinked. `htp-api.hatchtech.dev` points at the new tunnel and the dashboard
+is deployed with the new sign-in. The old stack is untouched as the fallback
+until 2027-01-04.
+
+**Not proven by a person yet.** A full interactive sign-in on the dashboard,
+an agent connecting through dynamic registration, and delivery of an
+invitation email. The provider serves OpenID discovery only, not
+`/.well-known/oauth-authorization-server`.
+
+**Left open.** Deleting the Fly app and the old stack (after the fallback
+period and after the scanner's address change, seosmith#69, is live).
+Converting the API's test fixtures off the earlier sign-in mode so that mode
+can be deleted. Form notification delivery is not configured, as before the
+move.
+
 ## Risks
 
 | Risk | Mitigation |
