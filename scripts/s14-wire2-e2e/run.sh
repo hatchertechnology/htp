@@ -61,6 +61,8 @@ report() {
 cleanup() {
   local rc=$?; trap - EXIT
   for p in "${pids[@]:-}"; do [[ -n "$p" ]] && kill "$p" 2>/dev/null; done
+  # A worker frozen by queue_restart takes the signal only once it runs again.
+  for p in "${pids[@]:-}"; do [[ -n "$p" ]] && kill -CONT "$p" 2>/dev/null; done
   for p in "${pids[@]:-}"; do [[ -n "$p" ]] && wait "$p" 2>/dev/null; done
   [[ $started_stack == 1 ]] && "$stack" down
   [[ -n "$work" ]] && rm -rf "$work"
@@ -157,7 +159,8 @@ else rec FAIL gate-off "the second API did not start; see api-gate-off.log"; fi
 # --- 5. fixture crawls through the producer (network-free), then the receiver probes ---------------
 start_producer() { # start_producer <name> <port> [extra env...] -> process id in $producer_pid
   local name="$1" port="$2"; shift 2
-  env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy \
+  # HTP_SCANS_URL makes a producer ask for work: only the queue producer gets one, below.
+  env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy -u HTP_SCANS_URL \
     SEOSMITH_DB="$work/$name.sqlite" SEOSMITH_BIND="127.0.0.1:$port" SEOSMITH_API_TOKEN="$SEOSMITH_API_TOKEN" \
     SEOSMITH_POLICY_WIRE_V1=true SEOSMITH_POLICY_WIRE_V2=true SEOSMITH_ADVISORY_POLICY="$POLICY" \
     HTP_INGEST_URL="$INGEST" HTP_INGEST_TOKEN="$WORKER_TOKEN" RUST_LOG=info "$@" "$SEOBIN" serve >"$out/producer-$name.log" 2>&1 &
@@ -232,6 +235,7 @@ fi
 # requested sites, then the one nobody asked for. The requests are made before the worker starts,
 # or it would scan every never-scanned site by itself; and with work waiting it never sits idle.
 scan_api() { # scan_api GET|POST <website id> <file> -> HTTP status in $scan_code
+  rm -f "$3" # a failed request must not leave an earlier answer to be judged
   scan_code=$(curl --disable --noproxy '*' -s -o "$3" -w '%{http_code}' -X "$1" "$API/websites/$2/scans" -H "authorization: Bearer $owner_token")
 }
 await_scan() { # await_scan <website id> <file> <until $SECONDS> <jq condition on the status>
@@ -243,9 +247,10 @@ await_scan() { # await_scan <website id> <file> <until $SECONDS> <jq condition o
   done
 }
 worker_job() { python3 "$here/worker_job.py" "$work/queue.sqlite" "$1"; } # the worker's own record of a scan
+job_is() { [[ -n "$1" ]] && jq -e "$2" <<<"$1" >/dev/null; } # job_is <record> <jq condition>; no record is a no (jq 1.6 exits 0 on empty input)
 crawling() { # crawling <scan id>: until pages are saved and the crawl goes on
   for _ in $(seq 300); do
-    worker_job "$1" 2>/dev/null | jq -e '.state=="running" and .saved>=20' >/dev/null && return 0
+    job_is "$(worker_job "$1" 2>/dev/null)" '.state=="running" and .saved>=20' && return 0
     sleep 0.2
   done
   return 1
@@ -283,7 +288,7 @@ queue_restart() {
   reports=$(psql_ -c "select count(*) from public.seosmith_audits where website_id='$RESTART_WEBSITE_ID'")
   attempts=$(psql_ -c "select attempts from public.site_scans where id='$id'")
   local detail; detail="killed at $before, then $after; $(last_scan "$file"); scans=$scans reports=$reports attempts=$attempts"
-  if jq -e '.state=="running"' <<<"$before" >/dev/null && jq -e '.starts==2' <<<"$after" >/dev/null \
+  if job_is "$before" '.state=="running"' && job_is "$after" '.starts==2' \
     && jq -e --arg id "$id" '.last.id==$id and .last.state=="done" and .last.report_saved' "$file" >/dev/null \
     && [[ "$scans" == 1 && "$reports" == 1 && "$(rows "$id")" == 1 && "$attempts" == 1 ]]; then rec PASS queue-restart "$detail"
   else rec FAIL queue-restart "$detail"; fi
@@ -310,8 +315,8 @@ queue_stop_verdict() {
   local id="$1" file="$out/queue/stop.json" after n
   after=$(worker_job "$id"); n=$(psql_ -c "select count(*) from public.seosmith_audits where website_id='$STOP_WEBSITE_ID'")
   scan_api GET "$STOP_WEBSITE_ID" "$file"
-  local detail; detail="disabled at ${stop_seen:-(no crawl seen)}, then $after; $(last_scan "$file"); reports=$n"
-  if [[ -n "$stop_seen" && "$n" == 0 ]] && jq -e '.state=="cancelled" and .scan=="closed" and .delivery!="delivered"' <<<"$after" >/dev/null \
+  local detail; detail="disabled at ${stop_seen:-(no crawl seen)}, then $after; HTTP $scan_code $(last_scan "$file"); reports=$n"
+  if [[ -n "$stop_seen" && "$n" == 0 && "$scan_code" == 200 ]] && job_is "$after" '.state=="cancelled" and .scan=="closed" and .delivery!="delivered"' \
     && jq -e --arg id "$id" '.last.id==$id and .last.state=="failed" and .last.error=="stopped_by_operator" and .last.report_saved==false' "$file" >/dev/null; then
     rec PASS queue-stop "$detail"
   else rec FAIL queue-stop "$detail"; fi
