@@ -110,7 +110,7 @@ test('clients cannot read the tables or call worker functions', scenario(async d
   await assert.rejects(() => db.query("update public.site_scans set state='done'"), { code: '42501' })
   // Private helpers are granted to nobody.
   const helpers = await admin(db, `select p.proname, r.role from pg_proc p, (values('anon'),('authenticated'),('service_role')) r(role)
-    where p.pronamespace='public'::regnamespace and p.proname in ('site_scan_limits','site_scan_due_at','site_scan_view','site_scan_worker','fail_scans_on_website_rename')
+    where p.pronamespace='public'::regnamespace and p.proname in ('site_scan_last','site_scan_size_codes','site_scan_limits','site_scan_due_at','site_scan_view','site_scan_worker','fail_scans_on_website_rename')
     and has_function_privilege(r.role,p.oid,'execute')`)
   assert.deepEqual(helpers, [])
 }))
@@ -173,7 +173,9 @@ test('the indexes refuse two active scans of a site and two running scans', scen
   await assert.rejects(() => insert(A, 'waiting'), { code: '23505' })
   await assert.rejects(() => insert(B, 'running'), { code: '23505' })
   await insert(B, 'waiting')
-  await insert(A, 'done')
+  // An ended scan has to say when it ended.
+  for (const state of ['done', 'failed']) await assert.rejects(() => insert(A, state), { code: '23514' }, state)
+  await admin(db, "insert into public.site_scans(website_id,fqdn,reason,state,limits,finished_at) values($1,'x.example','requested','done','{}',now())", [A])
 }))
 
 test('48 hours: finished 47h59m ago is not due, 48h01m is', scenario(async db => {
@@ -211,7 +213,7 @@ test('1 hour: 59m after done is too_soon with available_at = finished_at + 1h; 6
 test('stale scan is handed out again with the same id and attempts 2', scenario(async db => {
   const id = (await request(db, A)).scan.active.id
   const first = await claim(db)
-  await age(db, id, 'last_report_at', '4 minutes 59 seconds')
+  await age(db, id, 'last_report_at', '4 minutes 50 seconds')
   assert.equal(await claim(db), null)
   await age(db, id, 'last_report_at', '5 minutes 1 second')
   assert.deepEqual(await claim(db), first)

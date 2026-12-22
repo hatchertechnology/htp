@@ -1,6 +1,7 @@
 -- Site scans: one queue of website scans, filled by owners ("Scan now") and by a
 -- 48-hour rule, and worked by one scanner that asks for the next scan.
--- Lock order, wherever a function takes both: the website row before the scan row.
+-- Lock order, wherever a function takes more than one: the advisory lock, the
+-- worker row, the website row, the scan row.
 create table public.seosmith_workers (
   id uuid primary key default gen_random_uuid(),
   name text not null,
@@ -24,7 +25,8 @@ create table public.site_scans (
   last_report_at timestamptz,
   finished_at timestamptz,
   attempts integer not null default 0,
-  error text
+  error text,
+  check (state not in ('done','failed') or finished_at is not null)
 );
 create unique index site_scans_one_active_per_site on public.site_scans(website_id) where state in ('waiting','running');
 create unique index site_scans_one_running on public.site_scans(state) where state = 'running';
@@ -35,6 +37,22 @@ alter table public.site_scans enable row level security;
 revoke all on public.seosmith_workers, public.site_scans from public, anon, authenticated, service_role;
 grant select, insert, update on public.seosmith_workers to service_role;
 grant select on public.site_scans to service_role;
+
+-- The address's last ended scan, if it has one.
+create function public.site_scan_last(p_website_id uuid, p_fqdn text)
+returns setof public.site_scans language sql stable security definer set search_path = ''
+as $$
+  select * from public.site_scans s
+   where s.website_id = p_website_id and s.fqdn = p_fqdn and s.state in ('done','failed')
+   order by s.finished_at desc, s.id limit 1
+$$;
+
+-- The failures that mean the site was too big for one report.
+create function public.site_scan_size_codes()
+returns text[] language sql immutable security definer set search_path = ''
+as $$
+  select array['report_byte_limit','policy_manifest_limit','evidence_extension_limit','policy_extension_limit','htp_report_limit']
+$$;
 
 -- The limits for a new scan: the defaults, lowered to what the address's last
 -- ended scan used, and halved again when that scan was too big for one report.
@@ -47,13 +65,11 @@ declare
   v_pages integer;
   v_resources integer;
 begin
-  select * into v_last from public.site_scans s
-    where s.website_id = p_website_id and s.fqdn = p_fqdn and s.state in ('done','failed')
-    order by s.finished_at desc, s.id limit 1;
+  select * into v_last from public.site_scan_last(p_website_id, p_fqdn);
   if not found then return v_limits; end if;
   v_pages := (v_last.limits->>'max_pages')::integer;
   v_resources := (v_last.limits->>'max_resources')::integer;
-  if v_last.state = 'failed' and v_last.error in ('report_byte_limit','policy_manifest_limit','evidence_extension_limit','policy_extension_limit','htp_report_limit') then
+  if v_last.state = 'failed' and v_last.error = any(public.site_scan_size_codes()) then
     v_pages := greatest(v_pages / 2, 50);
     v_resources := greatest(v_resources / 2, 100);
   end if;
@@ -67,9 +83,7 @@ returns timestamptz language sql stable security definer set search_path = ''
 as $$
   select coalesce((
     select s.finished_at + case s.state when 'done' then interval '48 hours' else interval '6 hours' end
-      from public.site_scans s
-     where s.website_id = p_website_id and s.fqdn = p_fqdn and s.state in ('done','failed')
-     order by s.finished_at desc, s.id limit 1
+      from public.site_scan_last(p_website_id, p_fqdn) s
   ), '-infinity')
 $$;
 
@@ -105,9 +119,7 @@ begin
     v_next := nullif(public.site_scan_due_at(p_website_id, p_fqdn), '-infinity');
   end if;
 
-  select * into v_last from public.site_scans s
-    where s.website_id = p_website_id and s.fqdn = p_fqdn and s.state in ('done','failed')
-    order by s.finished_at desc, s.id limit 1;
+  select * into v_last from public.site_scan_last(p_website_id, p_fqdn);
   if found then
     v_last_json := jsonb_build_object(
       'id', v_last.id, 'state', v_last.state, 'finished_at', v_last.finished_at, 'error', v_last.error,
@@ -140,6 +152,8 @@ begin
   return v_enabled;
 end $$;
 
+revoke all on function public.site_scan_last(uuid, text) from public, anon, authenticated, service_role;
+revoke all on function public.site_scan_size_codes() from public, anon, authenticated, service_role;
 revoke all on function public.site_scan_limits(uuid, text) from public, anon, authenticated, service_role;
 revoke all on function public.site_scan_due_at(uuid, text) from public, anon, authenticated, service_role;
 revoke all on function public.site_scan_view(uuid, text) from public, anon, authenticated, service_role;
@@ -268,9 +282,8 @@ as $$
 begin
   perform public.site_scan_worker(p_token);
   update public.site_scans set state = 'failed', finished_at = now(),
-    error = case when p_code in (
+    error = case when p_code = any(public.site_scan_size_codes()) or p_code in (
         'crawl_internal_error','population_mismatch','generation_invariant','store_error','adapter_deadline_exceeded',
-        'report_byte_limit','policy_manifest_limit','evidence_extension_limit','policy_extension_limit','htp_report_limit',
         'htp_delivery_conflict','htp_semantic_mismatch','htp_delivery_expired','too_many_attempts','report_unavailable',
         'invalid_scan_request','stopped_by_operator')
       then p_code else 'scan_error' end
