@@ -319,6 +319,15 @@ impl SupabaseAuth {
             || subject.is_empty()
             || subject.len() > 200
         {
+            // Which check failed, never the token or its claims' values.
+            eprintln!(
+                "sign-in refused (introspection): active={} issuer_ok={} audience_ok={} unexpired={} subject_ok={}",
+                answer["active"] == true,
+                answer["iss"] == *self.issuer,
+                for_this_api,
+                expires > now,
+                !subject.is_empty() && subject.len() <= 200,
+            );
             return Err(AuthError::InvalidToken);
         }
         if let Some((claim, role)) = &identity.required_role
@@ -326,6 +335,10 @@ impl SupabaseAuth {
                 .as_object()
                 .is_some_and(|roles| roles.contains_key(role))
         {
+            eprintln!(
+                "sign-in refused (introspection): role missing, roles_claim_present={}",
+                !answer[claim.as_str()].is_null()
+            );
             return Err(AuthError::Forbidden);
         }
         let user = self.resolve_user(identity, subject).await?;
@@ -432,7 +445,10 @@ impl SupabaseAuth {
             // `aud` may be a list; one entry must be this API's audience.
             validation.set_audience(&[&identity.audience]);
             let claims = decode::<IdentityClaims>(token, &key, &validation)
-                .map_err(|_| AuthError::InvalidToken)?
+                .map_err(|error| {
+                    eprintln!("sign-in refused (signed token): {:?}", error.kind());
+                    AuthError::InvalidToken
+                })?
                 .claims;
             if claims.sub.is_empty() || claims.sub.len() > 200 {
                 return Err(AuthError::InvalidToken);
@@ -444,6 +460,10 @@ impl SupabaseAuth {
                     .and_then(serde_json::Value::as_object)
                     .is_some_and(|roles| roles.contains_key(role));
                 if !granted {
+                    eprintln!(
+                        "sign-in refused (signed token): role missing, roles_claim_present={}",
+                        claims.other.contains_key(claim)
+                    );
                     return Err(AuthError::Forbidden);
                 }
             }
