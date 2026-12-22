@@ -1,6 +1,7 @@
 # Real user monitoring through HTP: design
 
-Date: 2026-12-22. Status: draft for the owner's approval.
+Date: 2026-12-22. Status: approved by the owner on 2026-12-22, with the
+changes recorded under "Owner decisions".
 
 ## Intent
 
@@ -18,8 +19,12 @@ itself in front of it, in both directions.
 
 - A visitor's browser sends RUM events to a public HTP API endpoint. The API
   forwards them to O2. The browser never learns an O2 address or credential.
-- The dashboard's website page has a "Real users" pane, read live from O2
+- The dashboard's overview has a "Real users" pane, read live from O2
   through the API.
+- The pane lists script errors on the site's pages with enough detail to
+  find them (message, stack, page, browser, when).
+- The pane shows, per form on the site, how many visitors started filling it
+  in and how many submitted it.
 - When O2 is down, slow or unreachable, the pane is absent. Nothing on the
   page reads as an error. Everything else on the page works.
 - One website's owner can never read or write another website's RUM data.
@@ -27,8 +32,10 @@ itself in front of it, in both directions.
 ## Non-goals (this version)
 
 - Session replay.
-- Recording visitor clicks or other interactions.
-- Browser log collection (`_rumlog`).
+- General console log collection (`_rumlog`). Errors are covered by RUM
+  error events (section 4), which carry the message, stack and source.
+- Recording what a visitor typed. Form tracking records that a form was
+  started or submitted, never a field value.
 - An MCP tool or plugin-contract operation for RUM. The contract is versioned
   and a new operation is its own release.
 - Buffering events while O2 is down. Events from an outage are lost.
@@ -145,18 +152,39 @@ dropped (by reason), events forwarded, upstream failures, breaker state.
 
 ### 3. The page snippet
 
-`GET /websites/{id}/rum` returns a snippet that loads the SDK's slim build
-(no replay recorder) from the SDK's CDN at a pinned version and calls init
-with:
+The snippet is one tag:
+
+    <script async src="https://<api host>/rum/s/<rum_key>.js"></script>
+
+`GET /rum/s/{rum_key}.js` is a public route. For an enabled key it returns a
+small script (`Cache-Control: public, max-age=300`); otherwise `404`. Serving
+the script from HTP means settings can change without touching the site. The
+script loads the SDK's slim build (no replay recorder) from the SDK's CDN at
+a pinned version and calls init with:
 
 - `proxy`: the ingest URL for this website
 - `clientToken`: the literal `htp` (the SDK requires a value; the API ignores it)
 - `applicationId`: the website id (the API overwrites it anyway)
 - `site`: the API host; `service`: the FQDN
 - `sessionSampleRate: 100`, `sessionReplaySampleRate: 0`
-- `trackResources: false`, `trackLongTasks: true`, `trackUserInteractions: false`
+- `trackResources: false`, `trackLongTasks: true`, `trackUserInteractions: true`
   (per-resource events are most of the volume and the pane does not use them)
-- `defaultPrivacyLevel: "mask"`
+- `defaultPrivacyLevel: "mask"`, and action names masked if the SDK offers it
+
+The SDK reports uncaught exceptions, unhandled promise rejections and
+`console.error` calls as error events without further setup.
+
+**Form tracking.** After init the script adds two document-level listeners:
+
+- `focusin` inside a `<form>`: the first time per form per page view, send
+  the custom action `form_start`.
+- `submit`: send the custom action `form_submit`.
+
+Both carry `{form: <label>, path: <location.pathname>}`, where the label is
+the form's `id`, else its `name`, else the path of its `action`, else
+`form-<index on the page>`. No field names and no values are read. Click
+tracking alone would miss submits made with the Enter key and cannot tell
+"started" from "submitted", which is why the two explicit actions exist.
 
 How the snippet reaches the site is the owner's choice per website: pasted
 into the site's HTML, or injected at the edge with a Cloudflare Zaraz custom
@@ -172,7 +200,11 @@ at most 31 days apart, default last 7 days):
   FCP and TTFB, error count, and a daily series of views and p75 LCP.
 - `/websites/{id}/rum/pages`: top 25 URL paths by views, each with views and
   p75 LCP, INP and CLS.
-- `/websites/{id}/rum/errors`: top 25 error messages with count and last seen.
+- `/websites/{id}/rum/errors`: top 25 error messages with count, pages
+  affected and last seen; and the 50 most recent error events with message,
+  stack, source, page path, browser family and time.
+- `/websites/{id}/rum/forms`: per form label and page path, the number of
+  `form_start` and `form_submit` actions and the completion rate.
 
 Every query is a fixed SQL template in the API. The only values placed in it
 are the website id (a UUID the API has just verified the user owns) and the
@@ -209,7 +241,8 @@ selected website, following the page's shared date range.
 
 - `available: true`: the pane renders (headline vitals with good / needs
   improvement / poor colouring by Google's published thresholds, the daily
-  series, slowest pages, top errors).
+  series, slowest pages, forms, top errors, and an expandable list of recent
+  errors with their stacks).
 - Anything else (`disabled`, `unavailable`, `not_configured`, a network
   error, or no answer within 4 seconds): the component renders nothing. No
   message, no placeholder, no promotional card.
@@ -227,7 +260,10 @@ A sketch of the pane:
     [ daily views and p75 LCP ]
     Slowest pages          views   LCP     INP    CLS
     /pricing                 212   3.4 s   180    0.02
-    Top errors             count   last seen
+    Forms                  started   submitted   rate
+    contact  /contact           41          17    41%
+    Top errors             count   pages   last seen
+    Recent errors  (expand for stack)
 
 ### 6. Configuration and deployment
 
@@ -248,7 +284,11 @@ to use the cluster's existing private route to O2.
 
 - No visitor IP is forwarded. O2 will record the API's own address for every
   event; country comes from Cloudflare.
-- Inputs and text are masked by the SDK; interactions and replay are off.
+- Inputs and text are masked by the SDK; replay is off. Clicks are recorded
+  as actions; form tracking records only that a form was started or
+  submitted.
+- Error messages and stacks are stored as the browser reports them. A site
+  that puts personal data in an error message would send it.
 - The website owner is responsible for telling their visitors. The Enable
   card says so in one sentence.
 
@@ -265,9 +305,10 @@ the next step if it is ever abused.
 ### 9. Retention and deletion
 
 O2 keeps `_rumdata` for its configured retention (about a year on the
-owner's instance), so any 31-day range is fully covered. **Open question for
-the owner:** what happens to a website's RUM rows when the website is deleted
-from HTP (see the hand-off note).
+owner's instance), so any 31-day range is fully covered. Deleting a website
+from HTP leaves its RUM rows in O2 until retention removes them. They cannot
+be read through HTP, because every read requires ownership of a website that
+no longer exists.
 
 ## Risks to settle first (a spike, before the plan's main tasks)
 
@@ -278,9 +319,11 @@ from HTP (see the hand-off note).
    proxy to the real server and reads it back. If names differ, the API
    translates them in step 4 and 5 of ingest, or the SDK pin moves to a
    version the server accepts.
-2. **Field names.** The exact column names for view URL path and for each
-   vital in `_rumdata` on the running version come out of the same spike and
-   are written into the plan.
+2. **Field names.** The exact column names for view URL path, each vital,
+   error message, stack and source, and action name, type and custom context
+   in `_rumdata` on the running version come out of the same spike and are
+   written into the plan. The spike also records whether the pinned SDK can
+   mask action names.
 3. **Whether added fields survive.** Confirm `htp_website_id` and
    `htp_country` appear as columns after ingest.
 
@@ -292,11 +335,24 @@ from HTP (see the hand-off note).
 - Chart and table details, following the existing dashboard components.
 - Test doubles for O2, following the existing API tests.
 
-## Calls made by the author, not yet confirmed by the owner
+## Owner decisions (2026-12-22)
 
-- No session replay, no interaction tracking, no browser logs.
+- Read path: live queries with a circuit breaker; the pane is hidden when O2
+  is unavailable.
+- RUM rows may stay in O2 after a website is deleted.
+- The O2 service account, RUM token and cluster access are part of the plan.
+- Errors on the page must be tracked. (Author's reading: RUM error events
+  with stacks, shown in the pane; no general console log stream.)
+- Clicks are tracked so that form fills and submits are known. (Author's
+  reading: click tracking on, plus explicit `form_start` and `form_submit`
+  actions.)
+
+## Calls made by the author, shown to the owner and not overruled
+
+- No session replay and no per-resource events.
 - Country from Cloudflare's header; no change to the O2 deployment.
 - Dropped batches are answered `202`, not an error.
 - RUM is off per website until its owner enables it.
 - The limits and timings in sections 2 and 4.
 - HTP shows the snippet; it does not install it.
+- A forged `Origin` is an accepted risk (section 8).
