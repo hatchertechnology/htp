@@ -1,0 +1,488 @@
+{
+  "contractVersion": "1.5.0",
+  "evidenceKind": "synthetic",
+  "scenarios": [
+    {
+      "id": "htp.request_website_scan.created",
+      "operation": "htp.request_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": true,
+        "capability": true,
+        "anonymous": false,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "outcome": "created",
+          "available_at": null,
+          "scan": {
+            "active": {
+              "id": "00000000-0000-4000-8000-0000000005c1",
+              "state": "waiting",
+              "reason": "requested",
+              "requested_at": "2026-12-22T12:00:00Z",
+              "started_at": null,
+              "ahead": 1
+            },
+            "last": {
+              "id": "00000000-0000-4000-8000-0000000005c0",
+              "state": "done",
+              "finished_at": "2026-12-20T12:00:00Z",
+              "error": null,
+              "report_saved": true
+            },
+            "next_automatic_at": null,
+            "can_request_at": null,
+            "scanner_offline": false
+          }
+        },
+        "effects": {
+          "scansCreated": 1,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.request_website_scan.active",
+      "operation": "htp.request_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": true,
+        "capability": true,
+        "anonymous": false,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "outcome": "active",
+          "available_at": null,
+          "scan": {
+            "active": {
+              "id": "00000000-0000-4000-8000-0000000005c1",
+              "state": "paused",
+              "reason": "scheduled",
+              "requested_at": "2026-12-22T12:00:00Z",
+              "started_at": "2026-12-22T12:01:00Z",
+              "ahead": 0
+            },
+            "last": null,
+            "next_automatic_at": null,
+            "can_request_at": null,
+            "scanner_offline": true
+          }
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.request_website_scan.too_soon",
+      "operation": "htp.request_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": true,
+        "capability": true,
+        "anonymous": false,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "outcome": "too_soon",
+          "available_at": "2026-12-22T13:00:00Z",
+          "scan": {
+            "active": null,
+            "last": {
+              "id": "00000000-0000-4000-8000-0000000005c0",
+              "state": "done",
+              "finished_at": "2026-12-20T12:00:00Z",
+              "error": null,
+              "report_saved": true
+            },
+            "next_automatic_at": "2026-12-24T12:00:00Z",
+            "can_request_at": "2026-12-22T13:00:00Z",
+            "scanner_offline": false
+          },
+          "error": "This site was scanned less than an hour ago.",
+          "status": 429
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.get_website_scan.never_scanned",
+      "operation": "htp.get_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": true,
+        "capability": true,
+        "anonymous": false,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "active": null,
+          "last": null,
+          "next_automatic_at": null,
+          "can_request_at": null,
+          "scanner_offline": false
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.get_website_scan.waiting",
+      "operation": "htp.get_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": true,
+        "capability": true,
+        "anonymous": false,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "active": {
+            "id": "00000000-0000-4000-8000-0000000005c1",
+            "state": "waiting",
+            "reason": "requested",
+            "requested_at": "2026-12-22T12:00:00Z",
+            "started_at": null,
+            "ahead": 1
+          },
+          "last": {
+            "id": "00000000-0000-4000-8000-0000000005c0",
+            "state": "done",
+            "finished_at": "2026-12-20T12:00:00Z",
+            "error": null,
+            "report_saved": true
+          },
+          "next_automatic_at": null,
+          "can_request_at": null,
+          "scanner_offline": false
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.get_website_scan.scanning",
+      "operation": "htp.get_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": true,
+        "capability": true,
+        "anonymous": false,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "active": {
+            "id": "00000000-0000-4000-8000-0000000005c1",
+            "state": "scanning",
+            "reason": "requested",
+            "requested_at": "2026-12-22T12:00:00Z",
+            "started_at": "2026-12-22T12:01:00Z",
+            "ahead": 0
+          },
+          "last": null,
+          "next_automatic_at": null,
+          "can_request_at": null,
+          "scanner_offline": false
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.get_website_scan.paused",
+      "operation": "htp.get_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": true,
+        "capability": true,
+        "anonymous": false,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "active": {
+            "id": "00000000-0000-4000-8000-0000000005c1",
+            "state": "paused",
+            "reason": "requested",
+            "requested_at": "2026-12-22T12:00:00Z",
+            "started_at": "2026-12-22T12:01:00Z",
+            "ahead": 0
+          },
+          "last": {
+            "id": "00000000-0000-4000-8000-0000000005c0",
+            "state": "done",
+            "finished_at": "2026-12-20T12:00:00Z",
+            "error": null,
+            "report_saved": true
+          },
+          "next_automatic_at": null,
+          "can_request_at": null,
+          "scanner_offline": true
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.get_website_scan.done",
+      "operation": "htp.get_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": true,
+        "capability": true,
+        "anonymous": false,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "active": null,
+          "last": {
+            "id": "00000000-0000-4000-8000-0000000005c0",
+            "state": "done",
+            "finished_at": "2026-12-20T12:00:00Z",
+            "error": null,
+            "report_saved": true
+          },
+          "next_automatic_at": "2026-12-22T12:00:00Z",
+          "can_request_at": null,
+          "scanner_offline": false
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.get_website_scan.failed",
+      "operation": "htp.get_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": true,
+        "capability": true,
+        "anonymous": false,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "active": null,
+          "last": {
+            "id": "00000000-0000-4000-8000-0000000005c0",
+            "state": "failed",
+            "finished_at": "2026-12-20T12:00:00Z",
+            "error": "site_unreachable",
+            "report_saved": true
+          },
+          "next_automatic_at": "2026-12-20T18:00:00Z",
+          "can_request_at": null,
+          "scanner_offline": false
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.request_website_scan.anonymous",
+      "operation": "htp.request_website_scan",
+      "context": {
+        "authorized": false,
+        "owner": false,
+        "capability": true,
+        "anonymous": true,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "status": 401
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.request_website_scan.non_owner",
+      "operation": "htp.request_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": false,
+        "capability": true,
+        "anonymous": false,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "status": 404,
+          "error": "Website not found."
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.request_website_scan.missing_capability",
+      "operation": "htp.request_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": true,
+        "capability": false,
+        "anonymous": false,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "code": "unsupported"
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.request_website_scan.unavailable",
+      "operation": "htp.request_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": true,
+        "capability": true,
+        "anonymous": false,
+        "upstream": false
+      },
+      "expected": {
+        "result": {
+          "status": 503,
+          "error": "Websites are temporarily unavailable. Please try again."
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.get_website_scan.anonymous",
+      "operation": "htp.get_website_scan",
+      "context": {
+        "authorized": false,
+        "owner": false,
+        "capability": true,
+        "anonymous": true,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "status": 401
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.get_website_scan.non_owner",
+      "operation": "htp.get_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": false,
+        "capability": true,
+        "anonymous": false,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "status": 404,
+          "error": "Website not found."
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.get_website_scan.missing_capability",
+      "operation": "htp.get_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": true,
+        "capability": false,
+        "anonymous": false,
+        "upstream": true
+      },
+      "expected": {
+        "result": {
+          "code": "unsupported"
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    },
+    {
+      "id": "htp.get_website_scan.unavailable",
+      "operation": "htp.get_website_scan",
+      "context": {
+        "authorized": true,
+        "owner": true,
+        "capability": true,
+        "anonymous": false,
+        "upstream": false
+      },
+      "expected": {
+        "result": {
+          "status": 503,
+          "error": "Websites are temporarily unavailable. Please try again."
+        },
+        "effects": {
+          "scansCreated": 0,
+          "crawlRunsCreated": 0,
+          "collectionRegistered": false
+        }
+      }
+    }
+  ]
+}

@@ -28,7 +28,35 @@ report downloads preserve original bytes so re-importing the download is
 idempotent. Imported content is escaped and only HTTP(S), credential-free URLs
 become links.
 
-## Worker push
+## Scans and the worker
+
+A signed-in owner requests a scan with `POST /websites/{id}/scans`, and HTP also
+queues every site again 48 hours after its last scan ended. One scan runs at a
+time, across all sites. One SEOsmith worker, with one credential, takes its work
+from that queue: it claims the next scan
+(`POST /integrations/seosmith/scans/claim`), says it is still working
+(`/scans/{id}/report`) or gave up (`/scans/{id}/fail`), and delivers the report
+to `POST /integrations/seosmith/policy-audits`. HTP accepts a schema 4
+report only for the running scan it names.
+
+Register the worker once, through the privileged database management path, as one
+row in `seosmith_workers`:
+
+```sql
+insert into public.seosmith_workers (name, token_sha256)
+values ('scanner', '<lowercase SHA-256 hex of the worker token>');
+```
+
+Store only the hash in HTP and the raw generated secret in Seosmith's secret
+mount/SOPS. Do not place the data API service credential on a crawler. The row
+names no website: the scan does. The worker routes need
+`HTP_S14_ADMISSION=true` and the data API service key on the API. Setting
+`enabled` to false stops the worker: it gets no work and a running scan is told
+to stop. To rotate the credential, replace `token_sha256`. See the
+[design](superpowers/specs/2026-12-22-seosmith-scan-queue-design.md) for states,
+retries and limits.
+
+## Worker push (report formats 1 and 2)
 
 `POST /integrations/seosmith/audits` accepts the version-1 envelope documented in
 Seosmith's README: delivery UUID, lowercase SHA-256 and `report_json` string.
@@ -37,11 +65,8 @@ Use `Authorization: Bearer <website-scoped worker token>` and an
 hash, enabled state, website ID, binding generation, FQDN, hash, schema and limits.
 A receipt is returned only after the database transaction commits.
 
-Provision `seosmith_bindings` through the privileged database management path.
-Store only the token SHA-256 in HTP, and the raw generated secret in Seosmith's
-secret mount/SOPS. Do not place the data API service credential on a crawler.
-Rotate/disable a token to revoke access, and increment generation for changed
-bindings/configuration. One Seosmith instance currently has one scoped token.
+This older route still reads one `seosmith_bindings` row per website. The scan
+queue does not use it, and production does not provision it.
 
 ## Import local scans
 
@@ -61,11 +86,19 @@ User-authenticated routes:
   `has_more`, and a cursor. Both cursor components are required together.
 - `GET /websites/{id}/seo/audits/{run}`: one original report and its summary.
 - `POST /websites/{id}/seo/audits/import`: `{ "report_json": "…" }`.
+- `POST /websites/{id}/scans`: request a scan. 202 `outcome: created`, 200
+  `outcome: active`, or 429 `outcome: too_soon` with `available_at` within an hour
+  of the last successful scan.
+- `GET /websites/{id}/scans`: the active and last scan, `next_automatic_at`,
+  `can_request_at` and `scanner_offline`. A `paused` scan or an offline scanner
+  means the scan continues by itself.
+
+Agents use `request_website_scan` and `get_website_scan` over the same routes
+(contract profile [1.5.0](plugin-contract/v1.5/README.md)).
 
 The dashboard calls only these fixed routes, with the signed-in user's access token.
-Worker ingestion is separate from user-JWT middleware and authenticates against
-the website-scoped secret inside the ingestion RPC. No additional frontend or
-API environment secrets are needed.
+The worker routes are separate from user-JWT middleware and authenticate the
+worker token inside the database functions.
 
 ## Release and verification
 
@@ -73,7 +106,7 @@ API environment secrets are needed.
    `20261031053413_seosmith_history.sql` and
    `20261031053524_seosmith_explicit_function_privileges.sql` before deploying the API/frontend.
 2. Release the Rust API and the dashboard together.
-3. Provision a worker binding or import local JSON reports.
+3. Register the worker row or import local JSON reports.
 4. Verify exact receipts, retry deduplication, summary counts, history pagination,
    owner/cross-owner access and the technical SEO dashboard.
 

@@ -156,7 +156,7 @@ async fn official_mcp_client_authenticates_every_request() {
         );
         let client = ClientConfig::default().serve(transport).await.unwrap();
         let tools = client.list_tools(None).await.unwrap();
-        assert_eq!(tools.tools.len(), 28);
+        assert_eq!(tools.tools.len(), 30);
         for name in [
             "website_audit_export_start_v1",
             "website_audit_export_chunk_v1",
@@ -166,6 +166,8 @@ async fn official_mcp_client_authenticates_every_request() {
             "website_audit_lifecycle",
             "website_url_lifecycle",
             "website_remediation_list",
+            "request_website_scan",
+            "get_website_scan",
         ] {
             assert!(tools.tools.iter().any(|tool| tool.name == name));
         }
@@ -1512,6 +1514,8 @@ async fn mcp_management_crud_reuses_rest_validation_and_owner_identity() {
             "import_website_audit",
             json!({"website_id":id,"report_json":"{}"}),
         ),
+        ("request_website_scan", target.clone()),
+        ("get_website_scan", target.clone()),
     ] {
         assert_eq!(
             research_mcp_call(&auth, None, name, args).await.status(),
@@ -1576,6 +1580,7 @@ async fn mcp_report_and_audit_management_use_fixed_owner_scoped_handlers() {
                             | "seosmith_audit_history"
                             | "seosmith_audit_detail"
                             | "import_seosmith_audit"
+                            | "site_scan_status"
                     ));
                     if name == "read_bing_history" {
                         saved_ranges.lock().await.push(body.clone());
@@ -1681,12 +1686,17 @@ async fn mcp_report_and_audit_management_use_fixed_owner_scoped_handlers() {
             json!({"website_id":id,"report_json":"{}"}),
             "import_seosmith_audit",
         ),
+        (
+            "get_website_scan",
+            json!({"website_id":id}),
+            "site_scan_status",
+        ),
     ] {
         let result = response_json(research_mcp_call(&auth, Some(&token), name, args).await).await;
         assert_eq!(result["result"]["isError"], false, "{result}");
         assert_eq!(result["result"]["structuredContent"]["rpc"], rpc);
     }
-    assert_eq!(hits.load(Ordering::SeqCst), 26);
+    assert_eq!(hits.load(Ordering::SeqCst), 27);
     for args in [
         json!({"website_id":id,"kind":"analytics","property_id":"123","start_date":"2026-02-30","end_date":"2026-10-01"}),
         json!({"website_id":id,"kind":"search","property_id":"sc-domain:other.com","start_date":"2026-10-01","end_date":"2026-10-28"}),
@@ -1698,7 +1708,7 @@ async fn mcp_report_and_audit_management_use_fixed_owner_scoped_handlers() {
         .await;
         assert_eq!(result["result"]["isError"], true);
     }
-    assert_eq!(hits.load(Ordering::SeqCst), 26);
+    assert_eq!(hits.load(Ordering::SeqCst), 27);
     let denied = response_json(
         research_mcp_call(
             &auth,
