@@ -25,6 +25,7 @@ mod repositories;
 mod s14_worker;
 pub mod search;
 mod seosmith;
+pub mod telemetry;
 pub mod websites;
 
 use axum::{Json, Router, middleware, routing::get};
@@ -32,16 +33,13 @@ use htp_shared::MessageResponse;
 
 /// Build the REST and MCP application.
 pub fn app() -> Router {
-    let project_url =
-        std::env::var("SUPABASE_URL").unwrap_or_else(|_| auth::SUPABASE_URL.to_owned());
-    app_with_auth(auth::SupabaseAuth::new(&project_url))
+    app_with_auth(auth::SupabaseAuth::shared())
 }
 
-/// Build the application with a shared verifier for the selected Supabase project.
+/// Build the application with a shared verifier. `SUPABASE_URL` names the data API.
 pub fn app_with_auth(auth: auth::SupabaseAuth) -> Router {
-    let url = std::env::var("SUPABASE_URL").unwrap_or_else(|_| auth::SUPABASE_URL.to_owned());
-    let key = std::env::var("SUPABASE_PUBLISHABLE_KEY")
-        .unwrap_or_else(|_| "sb_publishable_WsFnp1UGzUbl2ZrBM0nWQP_MdjtvQKv".to_owned());
+    let url = std::env::var("SUPABASE_URL").unwrap_or_else(|_| "http://127.0.0.1:1".to_owned());
+    let key = std::env::var("SUPABASE_PUBLISHABLE_KEY").unwrap_or_else(|_| "unused".to_owned());
     app_with_services(auth, websites::WebsiteStore::new(&url, &key))
 }
 
@@ -90,7 +88,7 @@ pub fn app_with_capabilities(
     analytics: analytics::AnalyticsClient,
     capabilities: RolloutCapabilities,
 ) -> Router {
-    let oauth_routes = oauth::router(auth.project_url());
+    let oauth_routes = oauth::router(auth.authorization_server());
     let provider_oauth = provider_oauth::OAuth::from_env();
     let seosmith_ingest = seosmith::ingest_router(websites.clone());
     let s14_policy_ingest = s14_worker::router(websites.clone());

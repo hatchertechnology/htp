@@ -8,7 +8,7 @@ url=${1:?seed URL}; resources=${2:?resource bound}; out=${3:?output directory}
 seo=${SEO_URL:-http://127.0.0.1:8967}
 python3 "$here/local_url.py" "$seo"
 python3 "$here/preflight.py" crawl "$seo" "$url"
-[[ ${DB_CONTAINER:-} == supabase_db_w1c8e ]] || { echo 'set DB_CONTAINER to the dedicated local test database' >&2; exit 2; }
+[[ ${DB_CONTAINER:-} == htp-w1c8e-db ]] || { echo 'set DB_CONTAINER to the dedicated local test database' >&2; exit 2; }
 case "$url" in https://www.kerryhatcher.com/|https://fixture.example/) ;; *) echo 'seed not permitted' >&2; exit 2 ;; esac
 case "$resources" in 128|250|400|3000) ;; *) echo 'invalid candidate bound' >&2; exit 2 ;; esac
 mkdir -p "$out"

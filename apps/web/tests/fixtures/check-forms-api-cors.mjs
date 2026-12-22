@@ -1,6 +1,7 @@
 // Browser talks to the real Rust API via a disposable loopback TLS proxy.
 // The parent Rust test supplies a synthetic API and mock RPC server.
 import { chromium } from 'playwright'
+import { launchOptions } from './identity-session.mjs'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:https'
 import { request } from 'node:http'
@@ -28,7 +29,7 @@ try {
     req.pipe(upstream)
   })
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(56575, '127.0.0.1', resolve) })
-  browser = await chromium.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP visitor.test 127.0.0.1:56575, MAP foreign.test 127.0.0.1:56575, MAP api.test 127.0.0.1:56575'] })
+  browser = await chromium.launch(launchOptions({ args: ['--no-proxy-server', '--host-resolver-rules=MAP visitor.test 127.0.0.1:56575, MAP foreign.test 127.0.0.1:56575, MAP api.test 127.0.0.1:56575'] }))
   const page = await browser.newPage({ ignoreHTTPSErrors: true })
   await page.goto('https://visitor.test/')
   const call = async (form, query = '') => page.evaluate(async ({ form, query }) => {

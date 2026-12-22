@@ -1,7 +1,7 @@
 // Static-build owner Forms client for the gated pilot (REST through the HTP API).
 // Every browser request goes to the HTP API origin with the caller's bearer. Routes are a closed allowlist,
 // bodies are built from allowlisted fields only, and ownership, pilot approval, grants and DNS verification
-// stay in the API and the database. Nothing here reaches Supabase tables, RPCs or Edge Functions.
+// stay in the API and the database. Nothing here reaches data-API tables, RPCs or platform functions.
 import { websiteApiOrigin } from './websites-client'
 
 const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'

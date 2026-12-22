@@ -7,7 +7,7 @@ configuration changes, site registration, or verification writes are performed.
 
 ## Data and dashboard
 
-The independent `bing-sync` Edge Function discovers verified root properties for
+The independent `bing-sync` background function discovers verified root properties for
 each owned website using `GetUserSites`. Matching prefers the exact hostname, then accepts the same root with or without
 `www` because Bing canonicalizes these aliases into one registered property.
 Other subdomains are excluded. Exact hostnames win, then HTTPS, then URL order.
@@ -56,10 +56,11 @@ silently splice old section rows into a new observation.
 `bing_connections`, `bing_report_jobs`, and `bing_report_snapshots` have RLS enabled
 and are service-only. `request_bing_report` verifies non-anonymous ownership and
 returns the latest observation and sync metadata. Rust serves this via
-`POST /websites/{id}/bing/dashboard`; Nuxt proxies it using only the user's HTP
-identity. Reading a report does not call Bing or make the daily refresh due early.
+`POST /websites/{id}/bing/dashboard`; the dashboard calls it with the user's
+access token. Reading a report does not call Bing or make the daily refresh due early.
 
-Cron invokes the function every minute to drain due jobs. The worker starts up to
+The platform scheduler (`supabase/functions/_platform/scheduler.ts`) calls the
+function every minute to drain due jobs. The worker starts up to
 six jobs within a sixty-second start budget. Requests have bounded timeouts; six
 report sections run concurrently after discovery. Each success is due again one
 day later. Failures use exponential backoff from one minute to one hour. Claims
@@ -87,31 +88,37 @@ Bing datasets. These reads do not enqueue jobs or require Bing credentials.
 
 ## Deployment
 
-1. Register a Bing Webmaster OAuth client under **Settings → API Access → OAuth
-   Client**. Set its redirect URI to the public app origin plus
-   `/auth/bing/callback`. Sites must already be verified in the connected account.
-2. Apply `20261031024557_bing_reporting.sql` after the existing migrations.
-3. Configure server-only Nuxt variables `NUXT_BING_CLIENT_ID`,
-   `NUXT_BING_CLIENT_SECRET`, and `NUXT_BING_COOKIE_KEY`. Generate a fresh base64
-   32-byte encryption key with `openssl rand -base64 32`. Keep the existing
-   `NUXT_APP_ORIGIN` and `NUXT_SUPABASE_SERVICE_ROLE_KEY` correctly configured.
-4. Configure Edge Function secrets `BING_CLIENT_ID`, `BING_CLIENT_SECRET`,
-   `BING_GRANT_KEY` (identical to `NUXT_BING_COOKIE_KEY`) and a separate random
-   `BING_SYNC_SECRET`. Use a dedicated ignored env file, without blank Google
-   entries, when setting Bing secrets. Hosted Supabase supplies the project URL
-   and service-role key.
-5. Deploy `bing-sync` with the existing CLI deployment process. `verify_jwt=false`
-   is deliberate: the function checks the private `x-htp-sync-secret` header.
-   Public publishable keys and user JWTs cannot authorize collection.
-6. Save `htp_bing_sync_secret` in Supabase Vault with the same `BING_SYNC_SECRET`;
-   reuse the existing `htp_project_url`. Run `supabase/cron/bing-sync.sql` to install
-   the independent `htp-bing-sync` minute tick. This does not alter Google Cron.
-7. Deploy the Rust API and Nuxt frontend together. Connect Bing under Connections.
-   Confirm snapshots increase and the dashboard's last-sync timestamp appears.
-   Check Cron delivery, `net._http_response`, Edge logs and job `last_error` when
-   diagnosing failures. A submitted Cron HTTP request is not proof of completion.
+The function runs as a plain Deno process in the functions image
+(`ghcr.io/hatchertechnology/htp-functions`, built by
+`.github/workflows/images.yml`) on the cluster, behind the data API gateway at
+`/functions/v1/bing-sync`. There is no Supabase project, Vault secret or
+`pg_net` job. Cluster manifests and secrets are kept outside this repository.
 
-Credentials, migrations, function deployment and Vault/Cron configuration are
+1. Register a Bing Webmaster OAuth client under **Settings → API Access → OAuth
+   Client**. Set its redirect URI to the API origin plus `/auth/bing/callback`
+   (`https://htp-api.hatchtech.dev/auth/bing/callback`); the API serves the
+   connect flow, see [provider OAuth](../apps/api/PROVIDER-OAUTH.md). Sites
+   must already be verified in the connected account.
+2. Apply the migrations with `scripts/platform/migrate.sh`.
+3. Configure the API's `BING_CLIENT_ID`, `BING_CLIENT_SECRET` and
+   `BING_COOKIE_KEY`, a base64 32-byte encryption key
+   (`openssl rand -base64 32`).
+4. Set the function's environment from cluster secrets: `BING_CLIENT_ID`,
+   `BING_CLIENT_SECRET`, `BING_GRANT_KEY` (identical to the API's
+   `BING_COOKIE_KEY`), a separate random `BING_SYNC_SECRET`, and
+   `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. Those two names are kept
+   from before the platform move; they now hold the data API address and its
+   service token.
+5. Give the scheduler container the same `BING_SYNC_SECRET`. It sends the
+   secret in the `x-htp-sync-secret` header, which the function checks. A user
+   token cannot authorize collection. This job is independent of the Google one.
+6. Release the functions image and the API image. Connect Bing under
+   Connections. Confirm snapshots increase and the dashboard's last-sync
+   timestamp appears. Check the scheduler and function logs and job
+   `last_error` when diagnosing failures. A successful call to the function is
+   not proof that every job completed.
+
+Credentials, migrations, the functions image and the scheduler secret are
 required before production reporting works. Local tests use fixtures; they do
 not validate Microsoft's live consent or API access for a real account.
 
@@ -121,7 +128,7 @@ not validate Microsoft's live consent or API access for a real account.
 cargo test --workspace
 npm --prefix apps/web test
 npm --prefix apps/web run typecheck
-npm --prefix apps/web run build
+npm --prefix apps/web run build:static
 npm --prefix supabase test
 deno check supabase/functions/bing-sync/index.ts
 deno test --allow-env supabase/functions/bing-sync
@@ -132,7 +139,7 @@ Database tests apply all real migrations to disposable PGlite and exercise
 ownership, service-only credentials, automatic scheduling, leases/recovery,
 disconnect/reconnect fencing, retained snapshots, hostname isolation and MCP
 pagination. Worker fixtures cover official JSON methods, exact-host matching,
-partial errors, fault codes, token rotation and Nuxt-compatible encryption.
+partial errors, fault codes, token rotation and the shared grant encryption format.
 Browser verification uses fixture account/data responses, not real Bing tokens.
 
 References: [OAuth](https://learn.microsoft.com/en-us/bingwebmaster/oauth2),

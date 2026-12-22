@@ -30,16 +30,19 @@ def api(endpoint):
     if u.port not in (3967, 3969) or u.path != '/integrations/seosmith/policy-audits':
         raise SystemExit('HTP endpoint must be the dedicated local test API')
     env = listener(endpoint, 'htp-api')
-    db = check(env.get('SUPABASE_URL', ''))
-    if db.port != 56321 or db.path not in ('', '/'):
-        raise SystemExit('HTP must use the dedicated local Supabase API')
-    running = subprocess.check_output(['podman', '--remote=false', 'inspect', '--format', '{{.State.Running}}', 'supabase_db_w1c8e'], text=True).strip()
-    kong = subprocess.check_output(['podman', '--remote=false', 'inspect', '--format', '{{.State.Running}}', 'supabase_kong_w1c8e'], text=True).strip()
-    if kong != 'true':
-        raise SystemExit('dedicated local Supabase API is not running')
-    ports = subprocess.check_output(['podman', '--remote=false', 'port', 'supabase_kong_w1c8e', '8000/tcp'], text=True).splitlines()
+    # The API reads and writes through the data gateway of the dedicated stack
+    # (HTP_STACK=htp-w1c8e scripts/platform/stack.sh), and nothing else.
+    for key in ('HTP_DATA_URL', 'SUPABASE_URL'):
+        db = check(env.get(key, ''))
+        if db.port != 56321 or db.path not in ('', '/'):
+            raise SystemExit('HTP must use the dedicated local data API')
+    running = subprocess.check_output(['podman', '--remote=false', 'inspect', '--format', '{{.State.Running}}', 'htp-w1c8e-db'], text=True).strip()
+    gateway = subprocess.check_output(['podman', '--remote=false', 'inspect', '--format', '{{.State.Running}}', 'htp-w1c8e-gw'], text=True).strip()
+    if gateway != 'true':
+        raise SystemExit('dedicated local data API is not running')
+    ports = subprocess.check_output(['podman', '--remote=false', 'port', 'htp-w1c8e-gw', '8000/tcp'], text=True).splitlines()
     if not any(p.rsplit(':', 1)[-1] == '56321' for p in ports):
-        raise SystemExit('dedicated local Supabase API is not published on port 56321')
+        raise SystemExit('dedicated local data API is not published on port 56321')
     if running != 'true':
         raise SystemExit('dedicated local database is not running')
 

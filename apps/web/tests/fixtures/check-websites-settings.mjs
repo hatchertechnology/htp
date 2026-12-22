@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { launchOptions } from './identity-session.mjs'
 
 const base = process.env.BING_FIXTURE_BASE_URL ?? 'http://127.0.0.1:4177'
 if (new URL(base).hostname !== '127.0.0.1') throw new Error('Loopback only')
 const ONE = '00000000-0000-0000-0000-000000000001'
 const TWO = '00000000-0000-0000-0000-000000000002'
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch(launchOptions())
 
 try {
   for (const mode of [0, 1]) {

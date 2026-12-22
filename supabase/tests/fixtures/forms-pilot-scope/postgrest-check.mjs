@@ -1,11 +1,14 @@
-// Synthetic JWTs and loopback-only endpoint; requires the disposable seeded fixture.
-import { createHmac } from 'node:crypto'
+// Synthetic tokens and loopback-only endpoint; requires the disposable seeded fixture.
+// PILOT_FIXTURE_STATE is the key directory scripts/platform/keys.mjs wrote for this fixture.
+import { mint } from '../../../../scripts/platform/token.mjs'
 import assert from 'node:assert/strict'
 const u=new URL(process.env.PILOT_FIXTURE_URL ?? 'http://invalid/')
 if(process.env.PILOT_FIXTURE !== 'disposable'||u.protocol!=='http:'||u.hostname!=='127.0.0.1'||+u.port<1024||u.pathname!=='/'||u.search||u.hash) throw Error('disposable loopback fixture required')
-const key='fixture-only-secret-at-least-thirty-two-bytes', owner='00000000-0000-0000-0000-000000000001', other='00000000-0000-0000-0000-000000000002', site='00000000-0000-0000-0000-000000000003', site2='00000000-0000-0000-0000-000000000004', form='00000000-0000-0000-0000-000000000005', sub='00000000-0000-0000-0000-000000000008'
-function token(role,id){const enc=v=>Buffer.from(JSON.stringify(v)).toString('base64url'), body=enc({alg:'HS256',typ:'JWT'})+'.'+enc({role,sub:id,is_anonymous:false,exp:Math.floor(Date.now()/1000)+300});return body+'.'+createHmac('sha256',key).update(body).digest('base64url')}
-async function rpc(name,body,role,id){const r=await fetch(new URL('rpc/'+name,u),{method:'POST',headers:{Authorization:'Bearer '+token(role,id),'Content-Type':'application/json'},body:JSON.stringify(body)}); return {status:r.status,body:await r.json()}}
+const state=process.env.PILOT_FIXTURE_STATE, owner='00000000-0000-0000-0000-000000000001', other='00000000-0000-0000-0000-000000000002', site='00000000-0000-0000-0000-000000000003', site2='00000000-0000-0000-0000-000000000004', form='00000000-0000-0000-0000-000000000005', sub='00000000-0000-0000-0000-000000000008'
+// anon sends no token; the other roles are HTP-signed (iss htp, htp_role), acting as `id`.
+function token(role,id){return role==='anon'?null:role==='service_role'?mint(state,'service',undefined,300,{sub:id}):mint(state,'user',id,300)}
+const bearer=(role,id)=>{const t=token(role,id);return t?{Authorization:'Bearer '+t}:{}}
+async function rpc(name,body,role,id){const r=await fetch(new URL('rpc/'+name,u),{method:'POST',headers:{...bearer(role,id),'Content-Type':'application/json'},body:JSON.stringify(body)}); return {status:r.status,body:await r.json()}}
 const begin=site=>({p_website_id:site,p_hostname:'www.example.com'}), accept={p_form_id:form,p_submission_id:sub,p_host:'example.com',p_values:{}}
 if(process.env.PILOT_FIXTURE_PHASE==='held8') {
  const id='00000000-0000-0000-0000-000000000006'
@@ -38,10 +41,10 @@ if(process.env.PILOT_FIXTURE_PHASE==='all8') {
  r=await rpc(...calls(site,host)[2],'authenticated',owner);assert.equal(r.status,200)
  const rid='00000000-0000-0000-0000-000000000021'
  r=await rpc('accept_website_form',{...accept,p_submission_id:rid},'service_role',owner);assert.equal(r.body.ok,true)
- const response=await fetch(new URL('website_form_responses?submission_id=eq.'+rid+'&select=id',u),{headers:{Authorization:'Bearer '+token('authenticated',owner)}}).then(x=>x.json());assert.equal(response.length,1)
+ const response=await fetch(new URL('website_form_responses?submission_id=eq.'+rid+'&select=id',u),{headers:{...bearer('authenticated',owner)}}).then(x=>x.json());assert.equal(response.length,1)
  r=await rpc('set_website_form_response_status',{p_website_id:site,p_form_id:form,p_response_id:response[0].id,p_status:'reviewed'},'authenticated',owner);assert.equal(r.status,200)
  r=await rpc('request_form_recipient',{p_website_id:site,p_form_id:form,p_email:'fixture@example.invalid'},'authenticated',owner);assert.equal(r.status,200);const recipient=r.body
- const jobs=await fetch(new URL('website_form_delivery_jobs?recipient_id=eq.'+recipient+'&select=id',u),{headers:{Authorization:'Bearer '+token('authenticated',owner)}}).then(x=>x.json());assert.equal(jobs.length,1)
+ const jobs=await fetch(new URL('website_form_delivery_jobs?recipient_id=eq.'+recipient+'&select=id',u),{headers:{...bearer('authenticated',owner)}}).then(x=>x.json());assert.equal(jobs.length,1)
  r=await rpc('retry_form_delivery',{p_website_id:site,p_form_id:form,p_job_id:jobs[0].id},'authenticated',owner);assert.equal(r.status,200);assert.equal(r.body,false)
  r=await rpc('disable_form_recipient',{p_website_id:site,p_form_id:form,p_recipient_id:recipient},'authenticated',owner);assert.equal(r.body,true)
  r=await rpc('delete_website_form_response',{p_website_id:site,p_form_id:form,p_response_id:response[0].id},'authenticated',owner);assert.equal(r.body,true)
@@ -49,7 +52,7 @@ if(process.env.PILOT_FIXTURE_PHASE==='all8') {
 }
 if(process.env.PILOT_FIXTURE_PHASE==='service_acl') {
  for(const method of ['POST','PATCH','DELETE']) {
-  const r=await fetch(new URL('forms_pilot_approved_sites?website_id=eq.'+site,u),{method,headers:{Authorization:'Bearer '+token('service_role',owner),'Content-Type':'application/json'},...(method==='POST'?{body:JSON.stringify({website_id:site2,owner_id:owner})}:method==='PATCH'?{body:JSON.stringify({owner_id:other})}:{})})
+  const r=await fetch(new URL('forms_pilot_approved_sites?website_id=eq.'+site,u),{method,headers:{...bearer('service_role',owner),'Content-Type':'application/json'},...(method==='POST'?{body:JSON.stringify({website_id:site2,owner_id:owner})}:method==='PATCH'?{body:JSON.stringify({owner_id:other})}:{})})
   assert.ok(!r.ok,`service role must not ${method} approvals`)
  }
  const r=await rpc('forms_pilot_site_allowed',{p_website_id:site},'service_role',owner);assert.notEqual(r.status,200,'service role cannot call private helper')

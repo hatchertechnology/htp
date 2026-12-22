@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
-const browser = await chromium.launch({ headless: true })
+import { launchOptions } from './identity-session.mjs'
+const browser = await chromium.launch(launchOptions())
 const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
 const errors = []
 page.on('pageerror', error => errors.push(error.message))

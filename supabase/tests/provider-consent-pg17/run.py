@@ -9,8 +9,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 MIGRATION = '20261206000000_provider_consent_fence.sql'
 NAME = 'consent-fence-' + uuid.uuid4().hex[:12]
-IMAGE = 'public.ecr.aws/supabase/postgres:17.11.0.004'
-PG = ['podman', 'exec', '-i', NAME, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', 'postgres']
+# The stock PostgreSQL image pinned in scripts/platform/stack.sh.
+IMAGE = subprocess.check_output([str(ROOT / 'scripts/platform/stack.sh'), 'image', 'pg'], text=True).strip()
+PG = ['podman', 'exec', '-i', NAME, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres']
 OWNER = str(uuid.UUID(int=1))
 OTHER = str(uuid.UUID(int=2))
 SERVICE = 'set role service_role; '
@@ -87,6 +88,9 @@ try:
     else:
         raise AssertionError('PG17 not ready')
     assert run('select version()').startswith('PostgreSQL 17.')
+    # Platform baseline (roles, auth schema), then the SQL-level claims shim this rehearsal always used.
+    run((ROOT / 'supabase/platform/baseline.sql').read_text())
+    run("alter table auth.users alter issuer set default 'htp-fixture', alter subject set default gen_random_uuid()::text;")
     run("""create or replace function auth.jwt() returns jsonb language sql stable as $$select coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb$$;
 create or replace function auth.uid() returns uuid language sql stable as $$select (auth.jwt()->>'sub')::uuid$$;
 create schema fixture;

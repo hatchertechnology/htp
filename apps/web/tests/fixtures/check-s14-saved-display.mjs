@@ -3,19 +3,24 @@
 // traffic, no writes, no collection. The retained report bytes are served as
 // the exact `report_json` an API detail returns, and the checker performs real
 // browser downloads and hashes the resulting bytes against the fixture pins.
-// Run against a built Nitro server:
-//   NITRO_PORT=3110 node .output/server/index.mjs
-//   node tests/fixtures/check-s14-saved-display.mjs proxy
-//   NUXT_PUBLIC_BOUNDED_SAVED_DETAIL=true NITRO_PORT=3111 node .output/server/index.mjs
-//   node tests/fixtures/check-s14-saved-display.mjs bounded
+// Runs against the built static dashboard (`npm run build:static`, then
+// `npm run static:serve`; loopback, override the origin with HTP_TEST_ORIGIN).
+// The static dashboard has one saved-read transport: the API's detail route,
+// validated in the browser. Sign-in, the HTP API and the data API are answered
+// here. Set HTP_FIXTURE_CHROME to use a system Chrome. Build with
+// NUXT_PUBLIC_ROLLOUT_REMEDIATION=true and set the same variable here to also
+// check the remediation picker.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { chromium } from 'playwright'
+import { API_HOST, DATA_HOST, accessTokenFor, identityProvider, launchOptions, seedIdentity } from './identity-session.mjs'
 
-const mode = process.argv[2] === 'bounded' ? 'bounded' : 'proxy'
-const origin = new URL('http://127.0.0.1:3105')
-if (process.env.NITRO_PORT) origin.port = process.env.NITRO_PORT
+const mode = 'static'
+const origin = new URL(process.env.HTP_TEST_ORIGIN || 'http://127.0.0.1:8788')
+if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1') throw new Error('This test only runs against loopback HTTP.')
 
 const dir = new URL('./s14-saved-display/', import.meta.url)
 const load = async name => JSON.parse(await readFile(new URL(name, dir), 'utf8'))
@@ -51,9 +56,6 @@ const site = '00000000-0000-0000-0000-000000000003'
 const user = '00000000-0000-0000-0000-000000000001'
 const ids = ['00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b', '00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000d', '00000000-0000-4000-8000-00000000000e', '00000000-0000-4000-8000-00000000000f', '00000000-0000-4000-8000-000000000010', '00000000-0000-4000-8000-000000000011', '00000000-0000-4000-8000-000000000012']
 const time = '2026-11-16T12:02:00Z'
-const exp = Math.floor(Date.now() / 1000) + 3600
-const token = `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: user, exp })).toString('base64url')}.fake`
-
 // Each of the first four runs pairs the receiver summary text with the exact
 // bytes of its retained source report and the true stored source binding. Run E
 // is a real schema-4 report with a future summary version; the dashboard must
@@ -127,41 +129,39 @@ const ruleTotals = coverage => {
 }
 const completeTotals = ruleTotals(completeSummary.rule_coverage), partialTotals = ruleTotals(partialSummary.rule_coverage), omittedTotals = ruleTotals(omittedSummary.rule_coverage), violationTotals = ruleTotals(violationSummary.rule_coverage)
 
-const authInit = ({ token, exp, user }) => localStorage.setItem('sb-supabase-auth-token', JSON.stringify({ access_token: token, refresh_token: 'fake', token_type: 'bearer', expires_in: 3600, expires_at: exp, user: { id: user, aud: 'authenticated', role: 'authenticated' } }))
-// One route handler for every page: intercepts auth and saved-detail GETs,
-// aborts mutation requests and blocks non-loopback traffic. The log is per page
-// so the no-Web-Crypto page cannot pollute the transport assertions.
+const provider = identityProvider({ account: () => ({ sub: user, email: 'owner@example.test' }) })
+// One route handler for every page: answers sign-in and saved-detail GETs,
+// aborts mutation requests and blocks every other host. API paths are logged as
+// the dashboard sends them (the API origin, no /api prefix). The log is per
+// page so the no-Web-Crypto page cannot pollute the transport assertions.
 function installRoutes(target, log) {
   return target.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname
     const json = data => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) })
-    if (url.hostname === 'supabase.hatchtech.dev' && path.includes('/auth/v1/')) return json({ id: user, aud: 'authenticated' })
-    if (url.hostname === 'supabase.hatchtech.dev' && request.method() === 'POST') {
+    if (url.hostname === origin.hostname) return route.continue()
+    if (await provider(route, url)) return
+    if (url.hostname === DATA_HOST && request.method() === 'POST') {
       if (path === '/rest/v1/rpc/audit_event_history') return json({ semantics_version: 1, events: [], has_more: false })
       if (path === '/rest/v1/rpc/audit_operational_history') return json({ version: 1, episodes: [], has_more: false })
     }
-    if (url.hostname !== '127.0.0.1') { log.push(`BLOCKED ${request.method()} ${url.hostname}${path}`); return route.abort() }
-    if (path.startsWith('/api/')) {
-      log.push(`${request.method()} ${path}`)
-      if (request.method() !== 'GET') { log.push(`ABORTED ${request.method()} ${path}`); return route.abort() }
-      if (path === '/api/websites') return json({ items: [{ id: site, fqdn: 'example.com' }], has_more: false })
-      if (path === `/api/websites/${site}/seo/audits`) return json({ items: runs, has_more: false, next_cursor: null })
-      if (/\/seo\/audits\/[^/]+\/work$/.test(path)) return json([])
-      const bounded = path.match(/\/seo\/audits\/([^/]+)\/dashboard$/)
-      if (bounded) return json(details.find(detail => detail.delivery_id === bounded[1]))
-      const detail = path.match(/\/seo\/audits\/([^/]+)$/)
-      if (detail) return json(details.find(d => d.delivery_id === detail[1]))
-      return json({ connected: false, configured: false })
-    }
-    return route.continue()
+    if (url.hostname !== API_HOST) { log.push(`BLOCKED ${request.method()} ${url.hostname}${path}`); return route.abort() }
+    log.push(`${request.method()} ${path}`)
+    if (request.headers().authorization !== `Bearer ${accessTokenFor(user)}`) { log.push(`BLOCKED unauthenticated ${request.method()} ${path}`); return route.abort() }
+    if (request.method() !== 'GET') { log.push(`ABORTED ${request.method()} ${path}`); return route.abort() }
+    if (path === '/websites') return json({ items: [{ id: site, fqdn: 'example.com' }], has_more: false })
+    if (path === `/websites/${site}/seo/audits`) return json({ items: runs, has_more: false, next_cursor: null })
+    if (/\/seo\/audits\/[^/]+\/work$/.test(path)) return json([])
+    const detail = path.match(/\/seo\/audits\/([^/]+)$/)
+    if (detail) return json(details.find(d => d.delivery_id === detail[1]))
+    return json({ connected: false, configured: false })
   })
 }
 
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch(launchOptions())
 const page = await browser.newPage({ viewport: { width: 390, height: 844 }, timezoneId: 'America/New_York', locale: 'en-US' })
 const errors = [], calls = []
 page.on('pageerror', error => errors.push(error.message))
-await page.addInitScript(authInit, { token, exp, user })
+await seedIdentity(page, user, 'owner@example.test')
 await installRoutes(page, calls)
 
 // Download a named button and return the exact bytes the browser saved.
@@ -342,16 +342,14 @@ try {
 
   await page.getByLabel('Inspect a run', { exact: true }).selectOption(ids[0])
   await panel.getByText(/Complete verified/).waitFor()
-  await page.screenshot({ path: `/tmp/htp-s14-saved-display-${mode}.png`, fullPage: true })
+  await page.screenshot({ path: join(tmpdir(), 'htp-s14-saved-display.png'), fullPage: true })
 
   assert.deepEqual(errors, [])
-  const detailCalls = calls.filter(call => /\/seo\/audits\/[^/]+(\/dashboard)?$/.test(call.split(' ')[1] ?? ''))
-  if (mode === 'bounded') {
-    assert.ok(detailCalls.length > 0 && detailCalls.every(call => call.includes('/dashboard')), detailCalls.join('\n'))
-  } else {
-    assert.ok(detailCalls.length > 0 && detailCalls.every(call => !/\/seo\/audits\/[^/]+\/dashboard/.test(call)), detailCalls.join('\n'))
-    assert.ok(!calls.some(call => /\/seo\/audits\/[^/]+\/dashboard/.test(call)), calls.join('\n'))
-  }
+  // One transport: the API's saved-detail route. The bounded /dashboard proxy
+  // of the retired server build does not exist and must never be requested.
+  const detailCalls = calls.filter(call => /\/seo\/audits\/[^/]+$/.test(call.split(' ')[1] ?? ''))
+  assert.ok(detailCalls.length > 0, calls.join('\n'))
+  assert.ok(!calls.some(call => /\/seo\/audits\/[^/]+\/dashboard/.test(call)), calls.join('\n'))
   assert.ok(!calls.some(call => call.startsWith('BLOCKED')), calls.join('\n'))
   assert.ok(calls.filter(call => /^(POST|PUT|PATCH|DELETE) /.test(call)).every(call => calls.includes(`ABORTED ${call}`)))
   assert.ok(!calls.some(call => /^(POST|PUT|PATCH|DELETE) .*\/seo\/audits/.test(call)))
@@ -361,7 +359,7 @@ try {
   const noCryptoCalls = [], noCryptoErrors = []
   const noCryptoPage = await browser.newPage({ viewport: { width: 390, height: 844 } })
   noCryptoPage.on('pageerror', error => noCryptoErrors.push(error.message))
-  await noCryptoPage.addInitScript(authInit, { token, exp, user })
+  await seedIdentity(noCryptoPage, user, 'owner@example.test')
   await noCryptoPage.addInitScript(() => Object.defineProperty(globalThis, 'crypto', { value: {}, configurable: true }))
   await installRoutes(noCryptoPage, noCryptoCalls)
   await noCryptoPage.goto(origin.href, { waitUntil: 'domcontentloaded' })

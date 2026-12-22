@@ -1,14 +1,19 @@
 // Full-mode normal-path fixture: real PostgREST RPCs, signed owner/nonowner, disposable loopback only.
-import { createHmac, createHash } from 'node:crypto'
+import { createHash } from 'node:crypto'
+import { mint, dashboardSession } from '../platform/token.mjs'
+import { rpcFor, answer } from './api-calls.mjs'
+import { launchOptions } from '../../apps/web/tests/fixtures/identity-session.mjs'
 import { readFile } from 'node:fs/promises'
 import { chromium } from '../../apps/web/node_modules/playwright/index.mjs'
 const base = process.env.FIXTURE_REST
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(base)) throw Error('loopback only')
-const secret = 'fixture-only-secret-at-least-thirty-two-bytes'
 const site = '00000000-0000-0000-0000-000000000003', src = '00000000-0000-0000-0000-000000000006', cmp = '00000000-0000-0000-0000-000000000007', delivery = '00000000-0000-0000-0000-000000000004'
-const jwt = id => { const enc = x => Buffer.from(JSON.stringify(x)).toString('base64url'); const h = enc({ alg: 'HS256', typ: 'JWT' }), p = enc({ sub: id, role: 'authenticated', aud: 'authenticated', is_anonymous: false, exp: Math.floor(Date.now() / 1000) + 3600 }); return `${h}.${p}.${createHmac('sha256', secret).update(`${h}.${p}`).digest('base64url')}` }
-const owner = jwt('00000000-0000-0000-0000-000000000001'), other = jwt('00000000-0000-0000-0000-000000000002')
-const rpc = async (token, name, body) => { const r = await fetch(`${base}/rpc/${name}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }); const text = await r.text(); return { status: r.status, text, json: JSON.parse(text || 'null'), bytes: Buffer.byteLength(text) } }
+const state=process.env.STACK_STATE
+const web=process.env.WEB_ORIGIN, api=`http://127.0.0.1:${process.env.API_PORT}`
+// Data API calls from this script act as each HTP user; the browser carries the stand-in provider's token, as the dashboard does.
+const owner=mint(state,'user','00000000-0000-0000-0000-000000000001'), other=mint(state,'user','00000000-0000-0000-0000-000000000002')
+const person={'00000000-0000-0000-0000-000000000001':mint(state,'person','404960000000000001'),'00000000-0000-0000-0000-000000000002':mint(state,'person','404960000000000002')}
+const rpc = async (token, name, body) => { const r = await fetch(`${base}/rest/v1/rpc/${name}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }); const text = await r.text(); return { status: r.status, text, json: JSON.parse(text || 'null'), bytes: Buffer.byteLength(text) } }
 
 const csv = await readFile('apps/web/tests/fixtures/comparison-s4/controlled.csv')
 const csvText = csv.toString('utf8'), csvSha = createHash('sha256').update(csv).digest('hex')
@@ -38,28 +43,26 @@ const replay = await rpc(owner, 'independent_comparison_detail', { p_website_id:
 if (replay.status !== 200 || replay.json.source.source_text !== csvText || replay.json.seosmith.report.engine_version !== '0.2.0') throw Error('seeded comparison replay lost pinned evidence')
 console.log(`native report detail: import ${detail.bytes} bytes; comparison detail ${replay.bytes} bytes; source ${csv.byteLength} bytes sha ${csvSha}`)
 
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch(launchOptions())
 try {
   const browserChecks = async (label, token, id) => {
     const page = await browser.newPage(), calls = [], errors = []
     page.on('pageerror', e => errors.push(e.message))
-    await page.addInitScript(({ token, id }) => localStorage.setItem('sb-127-auth-token', JSON.stringify({ access_token: token, refresh_token: 'fixture', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id, aud: 'authenticated', role: 'authenticated' } })), { token, id })
+    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), dashboardSession(person[id]))
     await page.route('**/*', async route => {
       const u = new URL(route.request().url()), path = u.pathname
-      if (u.origin === base && path.startsWith('/rest/v1/')) {
-        if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST,OPTIONS' } })
-        calls.push(path.split('/').pop())
-        const response = await route.fetch({ url: base + path.replace('/rest/v1', '') + u.search })
-        return route.fulfill({ response, headers: { ...response.headers(), 'access-control-allow-origin': '*' } })
+      // The browser calls the real API, which runs the comparison functions on the real data API.
+      if (u.origin === api) {
+        const name = rpcFor(route.request(), u); if (name) calls.push(name)
+        // Website and run endpoints stay synthetic, as before.
+        if (path === '/websites') return answer(route, web, { items: [{ id: site, fqdn: 'independent.example' }], has_more: false })
+        if (path === `/websites/${site}/seo/audits`) return answer(route, web, { items: [{ delivery_id: delivery, scan_at: '2026-11-20T09:00:00Z', summary: { outcome: 'completed' } }], next_cursor: null })
+        if (path === `/websites/${site}/seo/audits/${delivery}`) return answer(route, web, { report: JSON.parse(await readFile('apps/web/tests/fixtures/comparison-s4/unicode.json', 'utf8')), fqdn: 'independent.example', sha256: createHash('sha256').update(await readFile('apps/web/tests/fixtures/comparison-s4/unicode.json')).digest('hex') })
       }
-      if (path.startsWith('/api/google/') || path.startsWith('/api/bing/')) return route.fulfill({ json: { connected: false, configured: false } })
-      if (path === '/api/websites') return route.fulfill({ json: { items: [{ id: site, fqdn: 'independent.example' }], has_more: false } })
-      if (path === `/api/websites/${site}/seo/audits`) return route.fulfill({ json: { items: [{ delivery_id: delivery, scan_at: '2026-11-20T09:00:00Z', summary: { outcome: 'completed' } }], next_cursor: null } })
-      if (path === `/api/websites/${site}/seo/audits/${delivery}`) return route.fulfill({ json: { report: JSON.parse(await readFile('apps/web/tests/fixtures/comparison-s4/unicode.json', 'utf8')), fqdn: 'independent.example', sha256: createHash('sha256').update(await readFile('apps/web/tests/fixtures/comparison-s4/unicode.json')).digest('hex') } })
       if (u.hostname !== '127.0.0.1') return route.abort()
       return route.continue()
     })
-    await page.goto('http://127.0.0.1:31991/independent-audits')
+    await page.goto(`${web}/independent-audits`)
     if (label === 'owner') {
       await page.getByRole('button', { name: /independent-tool-controlled.csv/ }).first().waitFor()
       await page.getByRole('button', { name: /independent-tool-controlled.csv/ }).first().click()
@@ -91,7 +94,7 @@ try {
       await page.getByLabel('Independent tool').fill('browser imported crawler')
       await page.getByRole('button', { name: 'Save import' }).click()
       await page.getByText('Source saved.').waitFor()
-      if (!calls.includes('import_independent_audit')) throw Error('browser import did not reach the native RPC')
+      if (!calls.includes('import_independent_audit')) throw Error('browser import did not reach the import route')
       await page.getByRole('button', { name: /independent-tool-controlled.csv/ }).first().click()
       await page.getByLabel('SEOsmith run').selectOption(delivery)
       await page.getByLabel(/I verified this is the unmodified/).check()

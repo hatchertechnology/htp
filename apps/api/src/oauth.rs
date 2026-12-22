@@ -1,4 +1,4 @@
-//! OAuth discovery for the protected MCP resource. Supabase owns code/PKCE/token handling.
+//! OAuth discovery for the protected MCP resource. The authorization server owns code/PKCE/token handling.
 use axum::{Json, Router, routing::get};
 use serde_json::json;
 
@@ -16,12 +16,32 @@ pub(crate) fn metadata_url() -> String {
     )
 }
 
-pub(crate) fn router(project_url: &str) -> Router {
+/// The scopes a client must request. With an identity provider that only puts
+/// this API in a token's audience when asked, `HTP_IDENTITY_SCOPES` (separated
+/// by spaces) names the scope that asks for it.
+pub(crate) fn scopes() -> Vec<String> {
+    match std::env::var("HTP_IDENTITY_SCOPES") {
+        Ok(list) if !list.trim().is_empty() => list.split_whitespace().map(str::to_owned).collect(),
+        _ => ["openid", "email", "profile", "offline_access"]
+            .map(str::to_owned)
+            .to_vec(),
+    }
+}
+
+/// The scope named in a 401 challenge.
+pub(crate) fn challenge_scope() -> String {
+    match std::env::var("HTP_IDENTITY_SCOPES") {
+        Ok(list) if !list.trim().is_empty() => scopes().join(" "),
+        _ => "openid offline_access".to_owned(),
+    }
+}
+
+pub(crate) fn router(authorization_server: &str) -> Router {
     let metadata = json!({
         "resource": resource_url(),
         "resource_name": "Hatch website data",
-        "authorization_servers": [format!("{}/auth/v1", project_url.trim_end_matches('/'))],
-        "scopes_supported": ["openid", "email", "profile", "offline_access"],
+        "authorization_servers": [authorization_server],
+        "scopes_supported": scopes(),
         "bearer_methods_supported": ["header"],
         "resource_documentation": "https://htp.hatchtech.dev/mcp"
     });

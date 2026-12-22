@@ -1,0 +1,37 @@
+# Data gateway: keeps the URL shape the API, dashboard and workers already use.
+#   /rest/v1/*       -> PostgREST (prefix removed)
+#   /functions/v1/<name>  -> that function's Deno process (prefix removed)
+{
+	admin off
+	auto_https off
+}
+:8000 {
+	handle_path /rest/v1/* {
+		reverse_proxy 127.0.0.1:3000
+	}
+	handle_path /functions/v1/google-sync* {
+		reverse_proxy 127.0.0.1:9001
+	}
+	handle_path /functions/v1/bing-sync* {
+		reverse_proxy 127.0.0.1:9002
+	}
+	handle_path /functions/v1/form-notifications* {
+		reverse_proxy 127.0.0.1:9003
+	}
+	handle_path /functions/v1/form-verify* {
+		reverse_proxy 127.0.0.1:9004
+	}
+	handle_path /functions/v1/form-confirm-recipient* {
+		reverse_proxy 127.0.0.1:9005
+	}
+	# Local stack only: the stand-in identity provider's public keys, for the API.
+	# In a deployment the API reads the real provider's key address instead.
+	handle /fixture-idp/keys {
+		root * /srv/fixture
+		rewrite * /jwks.json
+		file_server
+	}
+	handle {
+		respond 404
+	}
+}

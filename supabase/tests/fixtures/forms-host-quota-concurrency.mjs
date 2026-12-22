@@ -1,14 +1,12 @@
 // Requires a freshly seeded disposable PostgREST + PostgreSQL instance.
-// The fixed signing key below is synthetic and must never be used elsewhere.
+// FORMS_QUOTA_FIXTURE_STATE is the key directory scripts/platform/keys.mjs wrote for it;
+// tokens are HTP-issuer RS256 (scripts/platform/token.mjs), synthetic and local only.
 import assert from 'node:assert/strict'
-import { createHash, createHmac } from 'node:crypto'
+import { createHash } from 'node:crypto'
+import { mint } from '../../../scripts/platform/token.mjs'
 const url = new URL(process.env.FORMS_QUOTA_FIXTURE_URL ?? 'http://invalid.invalid')
 if (process.env.FORMS_QUOTA_FIXTURE !== 'disposable' || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || Number(url.port) < 1024 || url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw new Error('Explicit disposable loopback fixture required')
-const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
-function token(sub) {
-  const header=encode({alg:'HS256',typ:'JWT'}), body=encode({role:'authenticated',sub,is_anonymous:false})
-  return `${header}.${body}.${createHmac('sha256','local-test-secret-at-least-32-bytes-long').update(`${header}.${body}`).digest('base64url')}`
-}
+const token = sub => mint(process.env.FORMS_QUOTA_FIXTURE_STATE, 'user', sub, 300)
 async function start(owner, site, host) {
   const response=await fetch(new URL('/rpc/begin_form_host_verification',url), {method:'POST',headers:{Authorization:`Bearer ${token(owner)}`,'Content-Type':'application/json'},body:JSON.stringify({p_website_id:site,p_hostname:host}),signal:AbortSignal.timeout(10_000)})
   return {status:response.status,body:await response.json()}

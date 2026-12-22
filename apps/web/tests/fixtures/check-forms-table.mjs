@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { chromium } from 'playwright'
+import { launchOptions } from './identity-session.mjs'
 
 const base = process.env.BING_FIXTURE_BASE_URL ?? 'http://127.0.0.1:4177'
 const url = new URL('/tests/fixtures/forms.html?mode=pilot&static=1&eligible=yes&responses=1&rows=150', base).href
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch(launchOptions())
 
 async function open(viewport) {
   const context = await browser.newContext({ viewport, timezoneId: 'America/New_York', acceptDownloads: true })

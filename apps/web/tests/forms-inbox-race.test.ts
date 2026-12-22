@@ -18,7 +18,7 @@ function fixture() {
   const context: Record<string, any> = {
     exports: {}, require: () => ({ ...response, ...inbox, ...owner }),
     defineProps: () => ({ websiteId: id(1), fqdn: 'example.test', mode: 'pilot' }),
-    useNuxtApp: () => ({ $supabase: {} }),
+    useNuxtApp: () => ({ $data: {} }),
     useRuntimeConfig: () => ({ public: { staticDashboard: true, rolloutFormsPilot: true, rolloutFormsResponses: true, apiBaseUrl: 'https://api.example.test' } }),
     useAuth: () => ({ user: { value: { id: 'owner' } }, accessToken: async () => 'synthetic-token' }),
     ref: (value: unknown) => ({ value }), computed: (fn: () => unknown) => ({ get value() { return fn() } }), watch: () => {}, $fetch: fetch,

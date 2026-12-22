@@ -1,12 +1,10 @@
-import base64, hashlib, hmac, json, os, subprocess, threading, time, uuid
+import json, os, subprocess, threading, time, uuid
 import requests
 
 root, pg, port = os.environ['ROOT'], os.environ['PG'], os.environ['RESTPORT']
 def sql(q):
-    return subprocess.check_output(['podman','exec','-e','PGPASSWORD=dryrun',pg,'psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U','supabase_admin','-h','127.0.0.1','-d','postgres','-c',q], text=True).strip()
-def enc(x): return base64.urlsafe_b64encode(json.dumps(x,separators=(',',':')).encode()).rstrip(b'=').decode()
-t=enc({'alg':'HS256','typ':'JWT'})+'.'+enc({'role':'authenticated','sub':'00000000-0000-4000-8000-0000000000aa','is_anonymous':False,'exp':int(time.time())+3600})
-token=t+'.'+base64.urlsafe_b64encode(hmac.new(b'local-test-secret-at-least-32-bytes-long',t.encode(),hashlib.sha256).digest()).rstrip(b'=').decode()
+    return subprocess.check_output(['podman','exec','-e','PGPASSWORD=dryrun',pg,'psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U','postgres','-h','127.0.0.1','-d','postgres','-c',q], text=True).strip()
+token=os.environ['TOKEN']  # RS256, HTP issuer; minted by run.sh
 url=f'http://127.0.0.1:{port}/rpc/import_seosmith_audit'
 for _ in range(60):
     try: requests.get(f'http://127.0.0.1:{port}/',timeout=1); break
@@ -24,7 +22,9 @@ traces=['1'*32,'2'*32,'3'*32]
 r=call(traces[0],str(uuid.uuid4())); assert r.status_code==200, (r.status_code,r.text)
 r=call(traces[1],str(uuid.uuid4()),True); assert r.status_code==400, (r.status_code,r.text)
 sql("alter function public.import_seosmith_audit(uuid,text) set statement_timeout='3s'")
-rid=str(uuid.uuid4()); lock=subprocess.Popen(['podman','exec','-e','PGPASSWORD=dryrun',pg,'psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U','supabase_admin','-h','127.0.0.1','-d','postgres','-c',f"select pg_advisory_lock(hashtextextended('{rid}',0)); select pg_sleep(8)"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+# Stock PostgreSQL has no DDL event trigger that tells PostgREST to reload, so ask for it.
+sql("notify pgrst, 'reload schema'"); time.sleep(2)
+rid=str(uuid.uuid4()); lock=subprocess.Popen(['podman','exec','-e','PGPASSWORD=dryrun',pg,'psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U','postgres','-h','127.0.0.1','-d','postgres','-c',f"select pg_advisory_lock(hashtextextended('{rid}',0)); select pg_sleep(8)"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 try:
     for _ in range(40):
         if sql("select count(*) from pg_locks where locktype='advisory' and granted")=='1': break

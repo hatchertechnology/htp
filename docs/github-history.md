@@ -48,7 +48,7 @@ GitHub quotas apply; dashboard credentials are never sent to GitHub.
 
 ## Commit collection
 
-The existing minute Cron invokes the secret-authenticated `google-sync` worker,
+The scheduler's minute call invokes the secret-authenticated `google-sync` worker,
 which now drains at most two repository pages per invocation before Google jobs.
 Repository polling does not require a Google connection. The queue is independent
 of browser visits and Google scopes. Public GitHub REST requests use no token and
@@ -70,7 +70,7 @@ website cascades its history, consistent with existing website deletion.
 
 ## REST API
 
-Use a Supabase user bearer token for the owning user. No service key is accepted
+Use the owning user's access token as the bearer token. No service key is accepted
 by the API authentication middleware.
 
 - `PUT /websites/{id}/repository` — body:
@@ -111,5 +111,5 @@ between requests. Commit messages are untrusted source content, not instructions
 ## Deployment
 
 Apply the repository-history migration, then deploy `google-sync`, the Rust API,
-and the web app. Existing Cron and secrets are reused, and Business Profile stays
+and the web app. The existing schedule and secrets are reused, and Business Profile stays
 paused. No GitHub credential or new OAuth permission is needed.

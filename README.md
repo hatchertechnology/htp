@@ -71,59 +71,64 @@ cargo clippy --workspace --all-targets -- -D warnings
 Each app can also be run from its own directory with `cargo run`. All members
 share the root `Cargo.lock` and `target/` directory.
 
-## Deploy the API
+## Deployment
 
-The API runs on Thor (self-hosted Kubernetes) at `https://htp-api.hatchtech.dev`,
-behind Cloudflare. Releases are container images built from the committed tree and
-deployed by digest:
+HTP's user-facing services run on a Kubernetes cluster in a datacentre, behind
+a Cloudflare tunnel. Nothing in HTP uses Supabase services.
+
+| Part | What it is | Address |
+| --- | --- | --- |
+| API | This repository's `apps/api` (REST and MCP) | `https://htp-api.hatchtech.dev` |
+| Data API | PostgREST and the background functions behind a small gateway | `https://htp-data.hatchtech.dev` (`/rest/v1`, `/functions/v1/<name>`) |
+| Dashboard | Static build of `apps/web` on Cloudflare | `https://htp.hatchtech.dev` |
+| Sign-in | An OpenID Connect identity provider | `https://id.hatchtech.dev` |
+| Database | PostgreSQL 17 (managed service) | private |
+
+Releases are container images built by `.github/workflows/images.yml` and
+published to GitHub's container registry, tagged with the commit:
+`ghcr.io/hatchertechnology/htp-api` and `ghcr.io/hatchertechnology/htp-functions`.
+The cluster runs them by digest. The cluster manifests, secrets and the deploy
+runbook are kept outside this repository.
+
+The database needs only stock PostgreSQL. `supabase/platform/baseline.sql`
+creates the roles and the `auth` helpers the migrations expect, and
+`scripts/platform/migrate.sh` applies the baseline and then every migration in
+`supabase/migrations/`, recording each one:
 
 ```sh
-HTP_REGISTRY=<registry host> scripts/push-api-image.sh   # prints sha256:<digest>
+PSQL="psql <connection options>" scripts/platform/migrate.sh
+# On a managed service whose admin role is not named postgres:
+HTP_DB_OWNER=<admin role> PSQL="..." scripts/platform/migrate.sh
 ```
 
-The cluster manifests and deploy steps live in the private thor repository's
-`htp-api/` folder. The previous Fly.io app below is kept, unchanged, as the rollback
-host until it is retired.
+The `supabase/` folder keeps its name because the migrations, functions and
+tests live there; it no longer implies a Supabase project.
 
-### Previous host: Fly.io (rollback)
-
-Fly deployment files live with the API in `apps/api/`. Run deployment commands
-from the **workspace root**, so the Docker build can include the shared crate:
+### Run the platform locally
 
 ```sh
-fly auth login
-fly deploy --config apps/api/fly.toml --remote-only --ha=false
+cargo build -p htp-api
+scripts/platform/stack.sh test     # start, run every check, remove
+scripts/platform/stack.sh up       # or keep it running: http://127.0.0.1:54321
+scripts/platform/stack.sh down
 ```
 
-The Dockerfile builds only `htp-api` in release mode, then copies the binary
-into a small runtime image running as a non-root user. The API defaults to
-`127.0.0.1:3000` locally; `BIND_ADDR` overrides its listening address, and Fly
-sets it to `0.0.0.0:3000` so its proxy can reach the service.
+The stack is a podman pod with stock PostgreSQL, PostgREST, a Caddy gateway,
+the five background functions (plain Deno processes) and the scheduler. Its
+checks cover the identity mapping, ownership rules, token refusals, key
+replacement and the API's sign-in path. The same checks run in CI
+(`.github/workflows/platform.yml`).
 
-The deployment uses one shared CPU with 256 MB RAM in Ashburn (`iad`), enforces
-HTTPS, checks `GET /`, and automatically stops when idle and starts on requests.
-An idle app may take a moment to wake. Website persistence uses Supabase; no Fly persistent volume is needed.
-
-Verify the deployed endpoint and call it from the CLI:
+Verify the deployed API and call it from the CLI:
 
 ```sh
 curl --fail https://htp-api.hatchtech.dev/
 cargo run -p htp-cli -- --url https://htp-api.hatchtech.dev/
-# rollback host:
-curl --fail https://htp-api-kerry-hatcher.fly.dev/
-fly status --config apps/api/fly.toml
-fly checks list --config apps/api/fly.toml
 ```
 
-To deploy under a different app name, create an app with `fly apps create NAME`,
-update `app` in `apps/api/fly.toml`, then deploy from the workspace root.
-
-Official Fly.io documentation:
-
-- [Dockerfile deployments](https://docs.fly.io/languages-and-frameworks/dockerfile)
-- [App configuration and health checks](https://docs.fly.io/reference/configuration)
-- [Monorepo deployments and build context](https://docs.fly.io/launch/monorepo)
-- [Automatic stop/start](https://docs.fly.io/launch/autostop-autostart)
+The API, the functions and the gateway send traces, metrics and logs with
+OpenTelemetry when their `OTEL_*` settings are present; see
+[docs/telemetry.md](docs/telemetry.md).
 
 ## MCP endpoint
 
@@ -133,7 +138,6 @@ Connect an MCP client to:
 
 - Local: `http://127.0.0.1:3000/mcp`
 - Production: `https://htp-api.hatchtech.dev/mcp`
-- Rollback (Fly): `https://htp-api-kerry-hatcher.fly.dev/mcp`
 
 The public endpoint requires no authentication and exposes one read-only tool,
 `hello_world`, with no arguments. Its structured result is
@@ -141,7 +145,7 @@ The public endpoint requires no authentication and exposes one read-only tool,
 The REST route and MCP tool share the same response function and type.
 
 The transport is stateless and returns JSON for ordinary requests. Clients can
-initialize and call `tools/list` and `tools/call` without a session ID, so machine
+initialize and call `tools/list` and `tools/call` without a session ID, so
 restarts do not invalidate sessions. A browser `GET /mcp` is not a tool call.
 
 For example, call the tool with a Streamable HTTP request:
@@ -155,125 +159,111 @@ curl --fail https://htp-api.hatchtech.dev/mcp \
 ```
 
 `MCP_ALLOWED_HOSTS` and `MCP_ALLOWED_ORIGINS` are comma-separated allowlists.
-Local defaults allow loopback hosts and origins on port 3000; `apps/api/fly.toml` sets
-the deployed hostname and HTTPS origin. Requests without an `Origin` header
-are supported. When adding a custom domain or browser client, update these
-allowlists to include its host and origin.
+Local defaults allow loopback hosts and origins on port 3000. Requests without
+an `Origin` header are supported. When adding a custom domain or browser
+client, update these allowlists to include its host and origin.
 
-## Supabase authentication
+## Sign-in and access
 
-This app uses self-hosted Supabase on Thor at `https://supabase.hatchtech.dev`
-(deployment: the thor repository's `supabase/` folder). `SUPABASE_URL` can override
-the project URL locally; Fly sets it explicitly in `apps/api/fly.toml`. Edge Functions
-deploy with `scripts/deploy-functions-thor.sh`; migrations apply with
-`supabase db push --db-url` over a port-forward to the `db` service.
+People sign in at the identity provider. Accounts are by invitation. HTP keeps
+its own user id for each person: the first time a person signs in, the API
+asks the data API (`ensure_user`) for the HTP user that belongs to the
+provider's issuer and subject, creating it if needed. Rows are owned by that
+HTP user id.
 
-The additional secured routes require a **signed-in user's access token**:
+The secured routes require a **signed-in user's access token**:
 
 | Interface | Endpoint | Operation |
 | --- | --- | --- |
 | REST | `GET /secured` | Return the secured greeting |
 | MCP | `/mcp/secured` | Discover websites and read complete saved SEO evidence, report sources, profile changes and repository history |
 
-Both return `{"message":"hello world secured"}` (in `structuredContent` and
-text content for MCP). The existing `GET /` and `/mcp` remain public. The secured
-tool is available only on the protected MCP endpoint. Authentication applies to
-every request, including MCP initialization and tool discovery.
-
-Sign in through Supabase Auth and use the session's `access_token`, for example
-`data.session.access_token` from `supabase.auth.signInWithPassword(...)`.
-The linked project currently supports email/password sign-in and requires email
-confirmation for new signups. A publishable key identifies the Supabase project;
-it is **not** a user access token. No service-role key or JWT signing secret is
-needed by the API.
-
-With `SUPABASE_ACCESS_TOKEN` set to the user's token:
+The existing `GET /` and `/mcp` remain public. Authentication applies to every
+request on the secured routes, including MCP initialization and tool discovery.
 
 ```sh
 curl --fail https://htp-api.hatchtech.dev/secured \
-  -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN"
-
-curl --fail https://htp-api.hatchtech.dev/mcp/secured \
-  -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
-  -H 'Content-Type: application/json' \
-  -H 'Accept: application/json, text/event-stream' \
-  -H 'MCP-Protocol-Version: 2025-11-25' \
-  --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hello_world_secured","arguments":{}}}'
+  -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
 
-For an MCP client, configure the protected URL and send the same `Authorization`
-header on every request. This implements bearer-token access using an existing
-Supabase session; an interactive OAuth login/consent flow is not included.
+An MCP client discovers the provider from
+`/.well-known/oauth-protected-resource`, registers itself there (dynamic client
+registration) and sends the person through the provider's sign-in. The metadata
+names the scopes the client must request, including the one that puts this API
+in the token's audience.
 
-The API verifies ES256/RS256 signatures against the project's fixed JWKS URL,
-requires the project's issuer and `authenticated` audience, checks expiration
-and any `nbf` claim, and requires a non-anonymous `authenticated` user with a
-nonempty UUID. It never uses editable user metadata for authorization. Public
-keys are cached for five minutes; unknown key IDs trigger a refresh at most
-once per 30 seconds. The token's `jku` or similar headers cannot select the
-verification server.
+What the API checks, in `apps/api/src/auth.rs`:
 
-Missing or invalid tokens receive HTTP `401` and `WWW-Authenticate: Bearer`.
-A failed signing-key fetch receives `503`; protected handlers are never run
-when validation fails. Protected responses use `Cache-Control: no-store`.
-JWT validation does not check current session revocation: a signed access token
-can remain valid until it expires, and key revocations can take effect after
-the JWKS cache expires. Use short access-token lifetimes as appropriate.
+- **Signed tokens** (the dashboard): ES256 or RS256 signature against the
+  provider's published keys, the provider's issuer, this API in the audience
+  list, expiry and `nbf`. The token cannot select the key address. Keys are
+  cached for five minutes; an unknown key id triggers a refresh at most once
+  per 30 seconds.
+- **Opaque tokens** (automatically registered agents): sent to the provider's
+  introspection endpoint, with the same issuer, audience and expiry rules. A
+  result is trusted for at most 60 seconds. The request then continues with a
+  five-minute token signed by HTP's own key, because the data API accepts only
+  signed tokens.
+- **The granted role**, in both cases. The provider adds this API to a token's
+  audience for any client that asks, so the audience is not proof of access. An
+  administrator grants the role to a person; removing it ends access. A valid
+  token without the role answers `403`.
 
-See [Supabase JWT verification](https://supabase.com/docs/guides/auth/jwts)
-and [JWT claims](https://supabase.com/docs/guides/auth/jwt-fields).
+Missing or invalid tokens receive `401` and a `WWW-Authenticate: Bearer`
+challenge. A failed key fetch, introspection call or user lookup receives
+`503`; protected handlers never run when validation fails. Protected responses
+use `Cache-Control: no-store`. A signed token is not checked for revocation: it
+stays valid until it expires, so the provider's access-token lifetime bounds
+how long a removed role keeps working for the dashboard.
+
+The data API applies the same rules in the database
+(`supabase/platform/baseline.sql`): a provider token is mapped to its HTP user
+only if it carries the granted role, a role may be named only by a token HTP
+itself issued, and such a token must be signed with one of HTP's own keys.
+
+Environment, all required when `HTP_IDENTITY_ISSUER` is set:
+`HTP_IDENTITY_JWKS_URL`, `HTP_IDENTITY_AUDIENCE`, `HTP_IDENTITY_ROLE_CLAIM`,
+`HTP_IDENTITY_ROLE`, `HTP_DATA_URL`, `HTP_SERVICE_TOKEN`. For opaque tokens add
+`HTP_IDENTITY_INTROSPECTION_URL`, `HTP_IDENTITY_API_CLIENT_ID`,
+`HTP_IDENTITY_API_CLIENT_SECRET`, `HTP_SIGNING_KEY_PEM` and `HTP_SIGNING_KID`.
+`HTP_IDENTITY_SCOPES` lists the scopes named in the OAuth metadata.
 
 ## Web frontend
 
-The Nuxt 4 and Nuxt UI 4 application lives in `apps/web`. It includes a REST
-playground, MCP tool discovery and calls, a JSON response viewer, a connection
-guide, and Supabase email/password sign-in, account creation, and sign-out.
-It restores and refreshes browser sessions automatically. Secured requests
-include the signed-in user's access token; public requests do not send it.
+The Nuxt 4 and Nuxt UI 4 dashboard lives in `apps/web`. It is a static,
+client-only application: there is no dashboard server. The browser signs in at
+the identity provider (authorization code with PKCE), then calls the API and
+the data API directly with the person's access token. It restores and renews
+the session automatically.
 
-Run it with Node.js 22.12+ (Node 24 LTS recommended):
+Run it with Node.js 22.12+:
 
 ```sh
 cd apps/web
 npm ci
-npm run dev
+npm run dev          # http://localhost:3001
 ```
 
-Open `http://localhost:3001`. Defaults already target the deployed Fly API and
-the linked Supabase project. No private API keys are required. Optional overrides
-are listed in `apps/web/.env.example`. To use a local Rust API, set both
-`NUXT_API_BASE_URL` and `NUXT_PUBLIC_API_BASE_URL` to `http://127.0.0.1:3000`.
+Defaults target the deployed API, data API and identity provider. Overrides
+are public values only and are listed in `apps/web/.env.example`. Signing in
+from a local address needs that address registered as a redirect at the
+identity provider and allowed as an origin by the API and the data API.
 
-The browser sends requests to a same-origin Nuxt server route. That route only
-forwards to the configured API's fixed routes, so no CORS changes
-are needed in the Rust app. It preserves error status codes and uses `no-store`.
-The API remains responsible for validating bearer tokens. Supabase credentials
-in public runtime configuration are publishable client keys, not service-role keys.
-
-Account creation requires email confirmation. Confirmation links use the
-Supabase project's configured Site URL; after confirming, return to the frontend
-and sign in. For a hosted frontend, configure the project's Site URL to its
-public URL in Supabase Authentication → URL Configuration.
-
-Frontend checks and production commands:
+Checks and the production artifact:
 
 ```sh
 cd apps/web
 npm run typecheck
 npm test
-npm run build
-PORT=3001 npm start
+npm run build:static     # output in .output/public
+npm run static:smoke
 ```
 
-Production serves the dashboard as static assets from Cloudflare at
-`htp.hatchtech.dev`; the browser calls the Rust API on Fly. See
-[`apps/web/STATIC-DEPLOYMENT.md`](apps/web/STATIC-DEPLOYMENT.md) for the build,
-deployment and rollback procedure. The former Nitro Fly app
-`htp-web-kerry-hatcher` was retired on 2026-11-25. Its `fly.toml` is removed,
-and the Dockerfile in `apps/web` is no longer deployed.
-
-The Cargo workspace continues to build only the Rust crates. Frontend dependencies
-and build output are excluded from the API's Docker build context.
+Feature flags (`NUXT_PUBLIC_*`) are read when the artifact is built, not when
+it is served. Production serves the artifact from Cloudflare at
+`htp.hatchtech.dev`. See
+[`apps/web/STATIC-DEPLOYMENT.md`](apps/web/STATIC-DEPLOYMENT.md) for the flags,
+deployment and rollback.
 
 ## Website records
 
@@ -293,17 +283,10 @@ The authenticated REST routes are:
 | PATCH | `/websites/{id}` | Update its `fqdn` |
 | DELETE | `/websites/{id}` | Delete the record; HTTP 204 |
 
-Send a Supabase user access token as `Authorization: Bearer …`. Responses contain
-`id` and `fqdn`. Supabase row-level security isolates records by signed-in user;
-client relationships and other metadata can be added later. The API forwards the
-user token with the public publishable key, so database policies also apply to
-API requests. Anonymous accounts are excluded.
-
-The migration `supabase/migrations/20261028142440_create_websites.sql` is already
-applied to the linked Supabase project. The first record,
-`www.dreamcleanmacon.com`, was added to the existing user's account separately
-from the reusable migration. The CRUD API is deployed on Fly; the frontend is
-available locally on port 3001.
+Send the signed-in user's access token as `Authorization: Bearer …`. Responses
+contain `id` and `fqdn`. Row-level security in the database isolates records by
+HTP user. The API forwards the person's token to the data API, so the database
+policies also apply to API requests.
 
 ## Google Analytics (Google account OAuth)
 
@@ -362,7 +345,7 @@ expire and require sign-in again.
 
 ### Pull a website report
 
-Set `HTP_ACCESS_TOKEN` in your shell to your Supabase user access token. It must
+Set `HTP_ACCESS_TOKEN` in your shell to your HTP access token. It must
 belong to the owner of the website record. Google authorization and HTP sign-in
 are separate: both are required. Then run:
 
@@ -389,8 +372,8 @@ metadata, and empty results. Reports are fetched on demand, not saved to the dat
 
 The CLI sends the short-lived Google access token to the chosen HTP API. Use only
 a trusted API origin; HTTPS is required except for local loopback development.
-Redirects are disabled. The API checks website ownership via user-scoped Supabase
-RLS, then queries the fixed Google Analytics endpoint with the Google token.
+Redirects are disabled. The API checks website ownership through the database's
+row-level security, then queries the fixed Google Analytics endpoint with the Google token.
 It does not retain the Google token or return it in responses. Responses are
 `Cache-Control: no-store`. No Google server secrets or database migration are
 required for this integration. The report request timeout is 35 seconds; Google
@@ -411,7 +394,7 @@ until revoked at Google.
 `POST /websites/{website_uuid}/analytics`
 
 Headers:
-- `Authorization: Bearer <Supabase user access token>`
+- `Authorization: Bearer <HTP access token>`
 - `X-Google-Access-Token: <Google OAuth access token>`
 - `Content-Type: application/json`
 
@@ -447,20 +430,17 @@ property ID. Connect your Google account under Connections, then select the
 website and date range on Overview. The dashboard displays aggregate users,
 sessions, views, engagement, daily traffic, channels, top pages, and devices.
 Every Google report is filtered to the website's exact hostname. Dashboard
-reports are collected hourly by a Supabase Edge Function and saved as database
+reports are collected hourly by the `google-sync` background function and saved as database
 snapshots. The API reads saved reports; new date ranges are queued for collection.
 See [scheduled Google reporting](docs/google-sync.md) for deployment and operation.
 
-Dashboard OAuth uses a separate Google **Web application** client with callback
-`https://htp.hatchtech.dev/auth/google/callback` (development:
-`http://localhost:3001/auth/google/callback`). Configure the server-only variables
-in `apps/web/.env.example`; keep the cookie encryption key stable across deploys.
-The server validates the Supabase identity and saves the Google refresh grant
-encrypted in a service-only database table, bound to that user. Scheduled updates
-continue while signed out. Disconnect removes the grant across all devices and
-stops updates; saved reports remain. OAuth state uses a short-lived HttpOnly
-cookie. Existing browser grants migrate on their next authenticated connection
-check. Revoke the application in Google to revoke the grant at Google as well.
+The Google connection uses a separate Google **Web application** client. The
+API runs the connect flow and serves its callback; the dashboard has no server
+and holds no provider credentials. The API verifies the signed-in person and
+saves the Google refresh grant encrypted in a service-only database table,
+bound to that user. Scheduled updates continue while signed out. Disconnect
+removes the grant across all devices and stops updates; saved reports remain.
+Revoke the application in Google to revoke the grant at Google as well.
 The Google OAuth application currently runs in testing mode, so Google access
 is limited to configured test users.
 
@@ -475,12 +455,7 @@ and devices. Before the first sync it returns HTTP 202 with
 
 Deploy the frontend as static assets with Cloudflare, following
 `apps/web/STATIC-DEPLOYMENT.md`. Google and Bing server credentials are Kubernetes
-secrets of the API on Thor (and Fly secrets on the rollback app
-`htp-api-kerry-hatcher`); the API host also serves the OAuth callbacks. `htp.hatchtech.dev` is a Cloudflare Worker custom domain.
-
-A confirmed test account was created for dashboard verification. Its credentials
-are stored only in the ignored, permission-restricted local file
-`.local/dashboard-test-user.json`; they are not included in source or images.
+secrets of the API; the API host also serves the OAuth callbacks. `htp.hatchtech.dev` is a Cloudflare Worker custom domain.
 
 ### Google Search workspace
 
@@ -497,9 +472,8 @@ Add `https://www.googleapis.com/auth/webmasters.readonly` to the OAuth consent
 configuration alongside `https://www.googleapis.com/auth/analytics.readonly`.
 Authorize test users if the Google application is still in testing mode.
 
-The existing server-only Google OAuth configuration is reused. Scheduled reporting
-adds a migration, `NUXT_SUPABASE_SERVICE_ROLE_KEY`, matching Edge Function secrets,
-and a Supabase Cron job; follow [the deployment steps](docs/google-sync.md). All connections are read-only and use
+Scheduled reporting is the `google-sync` function, called each minute by the
+scheduler (`supabase/functions/_platform/scheduler.ts`); see [the operating notes](docs/google-sync.md). All connections are read-only and use
 the signed-in user's Google credentials; Hatch does not use a shared Google account.
 
 Search Console properties are discovered from the connected account. Domain
@@ -552,10 +526,10 @@ The authenticated MCP endpoint exposes `list_websites`, `website_saved_data`
 See [agent access and pagination](docs/mcp-seo.md) for connection details, all saved
 report kinds, freshness interpretation and verification commands.
 
-The secured MCP endpoint also supports browser OAuth sign-in. Add its URL in an
-agent's remote MCP settings, sign in to HTP when the browser opens, and approve
-access. Supabase handles PKCE and refresh tokens; manage grants under Connections
-→ Authorized apps. See [browser authentication](docs/mcp-seo.md#browser-sign-in-recommended).
+The secured MCP endpoint supports browser sign-in. Add its URL in an agent's
+remote MCP settings and sign in at the identity provider when the browser
+opens. The agent registers itself with the provider, which handles PKCE and
+refresh tokens. See [browser authentication](docs/mcp-seo.md#browser-sign-in-recommended).
 
 ## Bing Webmaster Tools
 

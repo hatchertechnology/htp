@@ -1,4 +1,14 @@
 # Sign in to Hatch
+
+> **Current implementation (December 2026).** Sign-in moved to OpenID Connect at
+> `https://id.hatchtech.dev`. The panel now holds the heading, a one-line lede,
+> a single "Sign in" action and the footnote "Accounts are by invitation. You
+> sign in at id.hatchtech.dev." There is no email or password field, no sign-up
+> toggle and no OAuth consent page in the dashboard; the provider returns to
+> `/auth/callback`, which shares the public layout. The layout, the validated
+> return path and the finish rules below still hold. The direction contract and
+> implementation notes below are the historical record of the original
+> email-and-password surface (htp#139) and describe controls that no longer exist.
 Mode: Operate.
 Approved direction: Operations Desk — context first (public layout extension).
 

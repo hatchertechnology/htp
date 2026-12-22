@@ -8,7 +8,7 @@ set -uo pipefail
 DB="$1"; CAP="$2"; WORK="$3"; RUNS="$4"; here="$5"; BASE="${6:-57344}"
 HTP_T="${HTP_TARGET_DIR:-/var/tmp/s4x-target-htp}"; ADMIT="$HTP_T/release/examples/admit"
 LIMIT_MS=10000
-adm() { podman exec -i "$DB" psql -U supabase_admin -d postgres -X -q -tA -v ON_ERROR_STOP=1 "$@"; }
+adm() { podman exec -i "$DB" psql -U postgres -d postgres -X -q -tA -v ON_ERROR_STOP=1 "$@"; }
 site=00000000-0000-4000-8000-000000000002
 tok=tok-cap-0000000000000000000000000000
 rev=s14-wire-1/full-population-1/evidence-v1

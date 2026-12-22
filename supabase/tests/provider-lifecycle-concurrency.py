@@ -1,4 +1,5 @@
-# Run against an isolated PostgreSQL database with migrations applied:
+# Run against an isolated PostgreSQL database with the platform baseline and migrations applied,
+# e.g. the database container of a local stack (HTP_STACK=<name> scripts/platform/stack.sh up -> <name>-db):
 # HTP_TEST_PG_CONTAINER=<container> HTP_TEST_PG_DATABASE=<database> python3 tests/provider-lifecycle-concurrency.py
 import os, subprocess, time, uuid
 base=['podman','exec','-i','-u','postgres',os.environ['HTP_TEST_PG_CONTAINER'],'psql','-X','-A','-t','-q','-v','ON_ERROR_STOP=1','-U','postgres','-d',os.environ['HTP_TEST_PG_DATABASE']]
@@ -6,8 +7,8 @@ def call(sql):
     return subprocess.run(base,input=sql,text=True,capture_output=True,check=True).stdout.strip()
 owner=str(uuid.uuid4())
 site=str(uuid.uuid4())
-call(f"insert into auth.users values('{owner}'); insert into public.websites(id,owner_id,fqdn,ga4_property_id) values('{site}','{owner}','example.com','123');")
-prefix=f"set role authenticated; select set_config('request.jwt.claims', '{{\"sub\":\"{owner}\",\"is_anonymous\":false}}',false);"
+call(f"insert into auth.users(id,issuer,subject) values('{owner}','htp-fixture','{owner}'); insert into public.websites(id,owner_id,fqdn,ga4_property_id) values('{site}','{owner}','example.com','123');")
+prefix=f"set role authenticated; select set_config('request.jwt.claims', '{{\"iss\":\"htp\",\"sub\":\"{owner}\",\"is_anonymous\":false}}',false);"
 def start(sql):
     p=subprocess.Popen(base,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
     p.stdin.write(sql); p.stdin.close(); return p

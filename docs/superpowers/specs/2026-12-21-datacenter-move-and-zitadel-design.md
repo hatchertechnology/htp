@@ -110,9 +110,13 @@ Thor: SEOsmith scanner ──► htp-api.hatchtech.dev (ingest token, as today)
   the `auth.users` row.
 - PostgREST verifies the same tokens. Its pre-request function sets the
   `authenticated` role only when the issuer matches and the user row exists.
-- The API's own calls use a token it signs with an HTP key whose public half is
-  in PostgREST's key set. The role claim key becomes `$.htp_role`, so only
-  HTP-signed tokens can ever name a role.
+- The API's own calls use a token signed with an HTP key whose public half is
+  in PostgREST's key set, with issuer `htp` and the role in `htp_role`.
+  PostgREST would accept `htp_role` from any key it trusts, including the
+  identity provider's, so the pre-request function refuses a role claim from
+  any issuer other than `htp`.
+- `public.ensure_user(issuer, subject, email)` creates the account at first
+  sign-in. Only the service role may call it.
 - A cluster job copies ZITADEL's published keys into PostgREST every five
   minutes and triggers a reload. It never removes the HTP key.
 
@@ -131,10 +135,11 @@ Thor: SEOsmith scanner ──► htp-api.hatchtech.dev (ingest token, as today)
 | Today | After |
 | --- | --- |
 | Auth (GoTrue) | ZITADEL |
-| Edge functions `google-sync`, `bing-sync`, `form-notifications`, `form-verify`, `form-confirm-recipient` (about 500 lines) | Routes in the Rust API |
+| Edge functions `google-sync`, `bing-sync`, `form-notifications`, `form-verify`, `form-confirm-recipient` (about 4,200 lines with tests) | The same Deno code in a plain Deno container, reached at `/functions/v1/*` through the gateway |
 | `pg_cron` + `pg_net` schedules (four) | Kubernetes CronJobs that call internal API routes |
 | Vault secrets | Kubernetes secrets, SOPS-encrypted like the rest |
-| Gateway, Studio, Meta | Not replaced |
+| Gateway (Kong) | A small Caddy gateway that serves PostgREST at `/rest/v1` and the function service at `/functions/v1`, so no caller's URLs change |
+| Studio, Meta | Not replaced |
 
 ### Hosting
 
@@ -210,8 +215,9 @@ PR or an issue that names it.
 - One command starts stock Postgres 17, PostgREST and the API, applies all
   migrations and runs the checks. This replaces the Supabase-image harnesses
   and closes #159.
-- Port the five edge functions into the API. Replace the three `net.http_post`
-  uses and six vault reads.
+- Run the five edge functions as a Deno service behind the gateway. The
+  schedules in `supabase/cron` become cluster jobs in Phase 2; nothing in the
+  migrations uses `pg_net`, `pg_cron` or the vault.
 - Switch CI (`forms-pr.yml`, `search-evidence.yml`) to the stock images.
 
 Check: the existing SQL, API and fixture suites pass against the stock stack
@@ -269,6 +275,92 @@ accepts a test submission; scheduled sync runs.
   the new schedule mechanism and decide whether they proceed in Wave 2.
 - Update the roadmap issue #5 and #18/#28 with what the move delivered.
 
+## Corrections after Phase 1 began (2026-12-21)
+
+- The edge functions are about 4,200 lines, not 500; the first count covered
+  only their entry files. Porting them to Rust is dropped. They are ordinary
+  Deno HTTP handlers and run unchanged in a Deno container.
+- `/rest/v1` and `/functions/v1` appear in about 70 call sites and their test
+  fixtures. A gateway keeps those paths, so the API, workers and dashboard need
+  no URL changes.
+- Most database tests already run on PGlite or stock Postgres. Only the
+  `scripts/*-native` harnesses and three Forms scripts use the Supabase image.
+- State of the current database on Thor: one website, two accounts, two form
+  responses, no provider connections, no delivered scans. The scanner last ran
+  on 2026-11-27. Nothing scheduled has been missed, because nothing is
+  connected; the missing schedules and the scanner's old ingest address still
+  need fixing before a customer connects a provider or a scan is requested.
+
+## Proven on the managed database (2026-12-21)
+
+- The admin role (`doadmin`) is not a superuser but could create the request
+  roles, including `service_role` with bypass, and grant them to
+  `authenticator`.
+- Four migrations verify that functions are owned and granted by the role
+  named `postgres`. The managed service reserves that name. The migration
+  runner takes `HTP_DB_OWNER=doadmin` and substitutes the pinned owner name as
+  each file is sent; the files are unchanged. With that, all 61 migrations
+  applied to an empty database `htp` on the shared cluster. That database now
+  exists with the schema and no data.
+- The cluster allows 25 connections; 14 were in use before HTP connects.
+  PostgREST and the API must stay within a handful, or the cluster is resized.
+
+## What was built (2026-12-21)
+
+The phases ran in order on one day. Where the result differs from the design
+above, this section is correct.
+
+**Platform.** `supabase/platform/baseline.sql` plus the unchanged migrations
+on stock PostgreSQL 17; PostgREST; a Caddy gateway that keeps `/rest/v1` and
+`/functions/v1/<name>`; the five functions as plain Deno processes; a
+scheduler container. `scripts/platform/stack.sh test` runs all of it locally
+and in CI (`.github/workflows/platform.yml`).
+
+**Keys.** The managed admin role may not store PostgREST settings on a role,
+so PostgREST reads its keys through a `db-pre-config` function from two
+tables: HTP's own signing keys and the provider's, which the scheduler copies
+every ten minutes. There is no separate key copy job.
+
+**Access is by granted role, not audience.** The provider adds HTP's audience
+to a token for any client that asks. The API and the database both require the
+HTP project role. Removing the role ends access (measured: API 403, data API
+401).
+
+**Agents get opaque tokens.** Automatically registered clients do not receive
+signed tokens. The API introspects them at the provider and continues with a
+five-minute token signed by HTP's own key. The database accepts a token that
+claims HTP as issuer only when it is signed with one of HTP's keys; a check
+found the provider's key was accepted for such a token, and the baseline now
+refuses it.
+
+**Hosting.** Images are public on GitHub's container registry (the
+DigitalOcean registry plan was full). One Cloudflare tunnel carries the API
+and data API hostnames; a load balancer is the unused fallback. Schedules:
+the scheduler container for the three functions, `pg_cron` from the
+maintenance database for the audit runner. No `pg_net`, no vault.
+
+**Cutover.** Data copied with ids kept. The owner's account is linked to
+their provider identity; the second account owns nothing and is stored
+unlinked. `htp-api.hatchtech.dev` points at the new tunnel and the dashboard
+is deployed with the new sign-in. The old stack is untouched as the fallback
+until 2027-01-04.
+
+**Not proven by a person yet.** A full interactive sign-in on the dashboard,
+an agent connecting through dynamic registration, and delivery of an
+invitation email. The provider serves OpenID discovery only, not
+`/.well-known/oauth-authorization-server`.
+
+The scanner's address change (seosmith#69) is merged and live on Thor: it
+posts to `htp-api.hatchtech.dev`, so nothing uses the Fly host any more. The
+API server refuses to start without the identity settings; the earlier
+sign-in mode remains only as a verifier that the API's own test fixtures
+construct.
+
+**Left open.** Deleting the Fly app and the old stack after the fallback
+period. Converting the API's test fixtures off the earlier verifier so it can
+be deleted. Form notification delivery is not configured, as before the
+move.
+
 ## Risks
 
 | Risk | Mitigation |
@@ -280,7 +372,7 @@ accepts a test submission; scheduled sync runs.
 | Anyone on the internet can register a client on the identity service | Registration alone grants nothing: a person must still sign in and hold an HTP account. Review the ZITADEL DCR project for junk clients periodically |
 | The shared 1 GB database runs out of connections or memory | Fixed small pools; headroom measured in Phase 2; resize before cutover if needed |
 | Invitation or recovery email does not arrive | Tested in Phase 3 before any customer is invited |
-| Scheduled sync and scan ingest are already degraded | Observed today: `pg_cron` is not installed on Thor's database, and the scanner still posts to the Fly host. Confirm in Phase 0 and tell affected customers if data is missing |
+| Scheduled sync and scan ingest are not wired on the current host | Checked: no provider is connected and no scan has run since the move to Thor, so no data was missed. Both are wired correctly in Phase 2 |
 
 ## Left to the builder
 

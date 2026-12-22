@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { launchOptions } from './identity-session.mjs'
 // Needs `npm run fixture:bing:serve` (or any fixture vite server). Loopback only.
 const base = process.env.BING_FIXTURE_BASE_URL || `http://127.0.0.1:${process.env.BING_FIXTURE_PORT || 4177}`
 if (new URL(base).hostname !== '127.0.0.1') throw new Error('Loopback only')
 const url = mode => `${base}/tests/fixtures/audit-events.html?mode=${mode}`
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch(launchOptions())
 try {
   const context = await browser.newContext({ timezoneId: 'America/New_York', locale: 'en-US' })
   const page = await context.newPage(), errors = []

@@ -1,37 +1,32 @@
 #!/usr/bin/env bash
-# Disposable local PG17/PostgREST/API stack for the bounded Search dataset read.
+# Disposable local stack (stock PostgreSQL 17, PostgREST, gateway: scripts/platform/stack.sh)
+# plus the API, for the bounded Search dataset read.
 # Synthetic identities and synthetic saved snapshots only; no hosted service.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-pg="search-bounded-pg-$$"; rest="search-bounded-rest-$$"; tmp=$(mktemp -d "$PWD/.search-bounded-native.XXXXXXXX"); export FIXTURE_DIR="$tmp" TMPDIR="$tmp"
+tmp=$(mktemp -d "$PWD/.search-bounded-native.XXXXXXXX"); export FIXTURE_DIR="$tmp" TMPDIR="$tmp"
+export HTP_STACK="search-bounded-$$"
 cleanup() {
   local rc=$?
   trap - EXIT
-  for pid in ${apipid:-} ${issuerpid:-}; do
+  for pid in ${apipid:-}; do
     kill "$pid" 2>/dev/null || :
     wait "$pid" 2>/dev/null || :
   done
-  # PostgREST shares the database container's network namespace.
-  podman rm --ignore --force --volumes "$rest" >/dev/null || rc=1
-  podman rm --ignore --force --volumes "$pg" >/dev/null || rc=1
+  scripts/platform/stack.sh down || rc=1
   rm -rf "$tmp"
   exit "$rc"
 }
 trap cleanup EXIT
-free_port() { node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})'; }
-export ISSUER_PORT=$(free_port) API_PORT=$(free_port)
-podman run --pull=never -d --name "$pg" -e POSTGRES_PASSWORD=fixture-only -p 127.0.0.1::3000 public.ecr.aws/supabase/postgres@sha256:b15d862126dd2dac02da524696ccfde2dcce2ceaee0a58973b2727befe492706 postgres -D /var/lib/postgresql/data >/dev/null
-ready=false; for i in {1..60}; do if podman logs "$pg" 2>&1 | grep -q 'PostgreSQL init process complete' && podman exec "$pg" pg_isready -U postgres >/dev/null 2>&1; then ready=true; break; fi; sleep 1; done; $ready
-psqlc() { podman exec -i "$pg" psql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -q "$@"; }
+export HTP_STACK_PG_PORT=$(scripts/platform/stack.sh free-port) HTP_STACK_PORT=$(scripts/platform/stack.sh free-port) API_PORT=$(scripts/platform/stack.sh free-port)
+# The baseline and the full additive chain; this fixture exercises the real ordered migrations.
+scripts/platform/stack.sh up
+eval "$(scripts/platform/stack.sh env)"
+psqlc() { podman exec -i "$STACK_DB" psql -U postgres -d postgres -X -v ON_ERROR_STOP=1 -q "$@"; }
+# Two people known to the stand-in identity provider; the API accepts their provider tokens.
+scripts/platform/stack.sh person 00000000-0000-0000-0000-000000000001 404960000000000001 >"$tmp/owner.token"
+scripts/platform/stack.sh person 00000000-0000-0000-0000-000000000002 404960000000000002 >"$tmp/other.token"
 psqlc <<'SQL'
-create or replace function auth.jwt() returns jsonb language sql stable as $$select coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb$$;
-create or replace function auth.uid() returns uuid language sql stable as $$select (auth.jwt()->>'sub')::uuid$$;
-grant execute on function auth.jwt(),auth.uid() to public;
-SQL
-# The full additive chain; this fixture exercises the real ordered migrations.
-for f in $(ls supabase/migrations/*.sql | sort); do psqlc < "$f"; done
-psqlc <<'SQL'
-insert into auth.users(id) values ('00000000-0000-0000-0000-000000000001'),('00000000-0000-0000-0000-000000000002');
 insert into public.websites(id,owner_id,fqdn,ga4_property_id) values
   ('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000001','www.example.com','123');
 insert into public.google_connections(owner_id,encrypted_grant,scopes,status) values
@@ -76,11 +71,6 @@ insert into public.google_report_snapshots(job_id,data,fetched_at) values
   }', now()),
   ('00000000-0000-0000-0000-000000000012', '{"queries":{"rows":[{"keys":["legacy"],"clicks":1}]},"query_page_segments":{"unavailable":true,"reason":"segment_collection_unavailable","rows":[]}}', now());
 SQL
-port=$(podman port "$pg" 3000/tcp | sed -n 's/^127\.0\.0\.1:\([0-9]*\)$/\1/p'); [[ "$port" =~ ^[0-9]+$ ]]; export FIXTURE_REST="http://127.0.0.1:$port"
-node scripts/remediation-native/issuer.mjs >"$tmp/issuer.log" 2>&1 & issuerpid=$!
-for i in {1..30}; do [[ -f "$tmp/jwks.json" ]] && break; sleep 1; done
-podman run --pull=never -d --name "$rest" --network "container:$pg" -e PGRST_DB_URI=postgres://authenticator:fixture-only@127.0.0.1:5432/postgres -e PGRST_DB_SCHEMAS=public -e PGRST_DB_ANON_ROLE=anon -e "PGRST_JWT_SECRET=$(cat "$tmp/jwks.json")" public.ecr.aws/supabase/postgrest@sha256:c847127074bd26e1b8d3f7c0e6e01e5346f4b85dd34f5d699fd230af960827c0 >/dev/null
-ready=false; for i in {1..30}; do if curl -fsS "$FIXTURE_REST/" >/dev/null 2>&1; then ready=true; break; fi; sleep 1; done; $ready || { podman logs "$rest" >&2; exit 1; }
-SUPABASE_URL="http://127.0.0.1:$ISSUER_PORT" SUPABASE_PUBLISHABLE_KEY=fixture HTP_ROLLOUT_SEARCH_EVIDENCE=true BIND_ADDR="127.0.0.1:$API_PORT" target/debug/htp-api >"$tmp/api.log" 2>&1 & apipid=$!
+env $(scripts/platform/stack.sh api-env) HTP_ROLLOUT_SEARCH_EVIDENCE=true BIND_ADDR="127.0.0.1:$API_PORT" target/debug/htp-api >"$tmp/api.log" 2>&1 & apipid=$!
 ready=false; for i in {1..30}; do if curl -fsS "http://127.0.0.1:$API_PORT/" >/dev/null 2>&1; then ready=true; break; fi; sleep 1; done; $ready || { cat "$tmp/api.log" >&2; exit 1; }
 node scripts/search-bounded-native/check.mjs || { cat "$tmp/api.log" >&2; exit 1; }

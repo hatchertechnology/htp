@@ -7,7 +7,7 @@ import {
 // Stored, owner-scoped reads only. They never start a crawl, collection or
 // event processing; availability describes the producer, not the site.
 const props = defineProps<{ websiteId: string }>()
-const { $supabase } = useNuxtApp()
+const { $data } = useNuxtApp()
 type Panel<T> = { rows: T[]; hasMore: boolean; nextCursor: EventCursor | null; availability: string | null; producer: Producer | null; loaded: boolean; busy: boolean; error: string; retryMore: boolean }
 const blank = <T,>(): Panel<T> => ({ rows: [], hasMore: false, nextCursor: null, availability: null, producer: null, loaded: false, busy: false, error: '', retryMore: false })
 const events = reactive<Panel<EventRow>>(blank()), episodes = reactive<Panel<EpisodeRow>>(blank())
@@ -18,7 +18,7 @@ async function read<T>(panel: Panel<T>, rpc: string, parse: (raw: unknown) => Ev
   const cursor = more ? panel.nextCursor : null
   panel.busy = true; panel.error = ''; panel.retryMore = more
   try {
-    const { data, error } = await $supabase.rpc(rpc, { p_website_id: props.websiteId, ...nextEventsQuery(cursor) })
+    const { data, error } = await $data.rpc(rpc, { p_website_id: props.websiteId, ...nextEventsQuery(cursor) })
     if (gen !== generation) return
     const parsed = error ? null : parse(data)
     if (!parsed) { panel.error = 'Stored history could not be read. This is not an empty history. Try again.'; return }

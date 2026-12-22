@@ -82,7 +82,7 @@ onMounted(sendRequest)
         </div></div>
         <div class="endpoint-row"><span class="method">{{ transport === 'rest' ? 'GET' : 'POST' }}</span><div class="endpoint-address"><code>{{ path }}</code><span>{{ host }}</span></div></div>
         <div v-if="transport === 'mcp'" class="mcp-operation"><label for="mcp-operation">Operation</label><select id="mcp-operation" v-model="operation"><option value="call">Call {{ toolName }}</option><option value="list">List available tools</option></select></div>
-        <div class="request-send-row"><p>{{ secured ? auth.user.value ? 'Your Supabase session is included securely.' : 'A signed-in Supabase session is required.' : 'No sign-in required. A good place to start.' }}</p><UButton size="lg" :loading="loading" :disabled="secured && !auth.ready.value" :trailing-icon="secured && !auth.user.value ? 'i-lucide-lock-keyhole' : 'i-lucide-arrow-right'" @click="sendRequest">{{ secured && !auth.user.value ? 'Sign in to send' : 'Send request' }}</UButton></div>
+        <div class="request-send-row"><p>{{ secured ? auth.user.value ? 'Your session is included securely.' : 'A signed-in session is required.' : 'No sign-in required. A good place to start.' }}</p><UButton size="lg" :loading="loading" :disabled="secured && !auth.ready.value" :trailing-icon="secured && !auth.user.value ? 'i-lucide-lock-keyhole' : 'i-lucide-arrow-right'" @click="sendRequest">{{ secured && !auth.user.value ? 'Sign in to send' : 'Send request' }}</UButton></div>
       </div>
       <ResponseViewer :response="response" :loading="loading" :error="error" />
     </section>

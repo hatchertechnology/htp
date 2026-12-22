@@ -1,5 +1,7 @@
 # Static Independent Audit owner REST
 
+This document predates the platform move of 2026-12-21. The dashboard is now always the static build: there is no Nitro server, no same-origin `/api/...` route and no "legacy" or SSR build. The API runs on a Kubernetes cluster, not Fly, and people sign in at the identity provider, not Supabase Auth. See "Deployment" in the [README](../README.md).
+
 Based on exact stacked PR114 `ad52a03ff2bc6a6dac1007515c46dcd98174fa89`.
 
 The static Independent Audit page uses seven fixed owner operations through `WebsiteStore`. The legacy dashboard still makes the same Supabase RPC calls with the same arguments/results. No general RPC route, privileged credential, migration, grant, approval or default is introduced. Success JSON is retained without projecting evidence fields or interpreting future semantics.

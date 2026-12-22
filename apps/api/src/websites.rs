@@ -146,7 +146,7 @@ impl WebsiteStore {
             .timeout(timeout)
             .json(&body);
         let request = if let Some(id) = diagnostic_id {
-            eprintln!(
+            tracing::warn!(
                 "seosmith owner diagnostic_id={id} phase=request_built elapsed_ms={}",
                 started.elapsed().as_millis()
             );
@@ -161,7 +161,7 @@ impl WebsiteStore {
             WebsiteError::Unavailable
         })?;
         if let Some(id) = diagnostic_id {
-            eprintln!(
+            tracing::warn!(
                 "seosmith owner diagnostic_id={id} phase=response_headers status={} elapsed_ms={}",
                 response.status().as_u16(),
                 started.elapsed().as_millis()
@@ -173,7 +173,7 @@ impl WebsiteStore {
             return Err(WebsiteError::Unavailable);
         }
         if name == "import_seosmith_audit" && !response.status().is_success() {
-            eprintln!(
+            tracing::warn!(
                 "seosmith owner diagnostic_id={} upstream status={} elapsed_ms={}",
                 diagnostic_id.unwrap(),
                 response.status().as_u16(),
@@ -232,7 +232,7 @@ impl WebsiteStore {
         if let Some(id) = diagnostic_id
             && result.is_ok()
         {
-            eprintln!(
+            tracing::warn!(
                 "seosmith owner diagnostic_id={id} phase=response_decoded elapsed_ms={}",
                 started.elapsed().as_millis()
             );
@@ -350,7 +350,7 @@ impl WebsiteStore {
             .header("apikey", &self.publishable_key)
             .header("traceparent", ingest_traceparent(diagnostic_id))
             .json(&body);
-        eprintln!(
+        tracing::warn!(
             "seosmith worker diagnostic_id={diagnostic_id} phase=request_built elapsed_ms={}",
             started.elapsed().as_millis()
         );
@@ -358,7 +358,7 @@ impl WebsiteStore {
             log_ingest_failure("worker", diagnostic_id, started, &error);
             WebsiteError::Unavailable
         })?;
-        eprintln!(
+        tracing::warn!(
             "seosmith worker diagnostic_id={diagnostic_id} phase=response_headers status={} elapsed_ms={}",
             response.status().as_u16(),
             started.elapsed().as_millis()
@@ -368,7 +368,7 @@ impl WebsiteStore {
             return Err(WebsiteError::Unavailable);
         }
         if !response.status().is_success() {
-            eprintln!(
+            tracing::warn!(
                 "seosmith worker diagnostic_id={diagnostic_id} upstream status={} elapsed_ms={}",
                 response.status().as_u16(),
                 started.elapsed().as_millis()
@@ -391,7 +391,7 @@ impl WebsiteStore {
             WebsiteError::Unavailable
         });
         if result.is_ok() {
-            eprintln!(
+            tracing::warn!(
                 "seosmith worker diagnostic_id={diagnostic_id} phase=response_decoded elapsed_ms={}",
                 started.elapsed().as_millis()
             );
@@ -449,7 +449,7 @@ impl WebsiteStore {
             }
         }
         let error = commit_v4_error(&buffer);
-        eprintln!(
+        tracing::warn!(
             "seosmith worker-v4 diagnostic_id={diagnostic_id} upstream status={} class={error:?} elapsed_ms={}",
             status.as_u16(),
             started.elapsed().as_millis()
@@ -487,14 +487,14 @@ impl WebsiteStore {
             .send()
             .await
             .map_err(|error| {
-                eprintln!(
+                tracing::warn!(
                     "seosmith worker-v4 token lookup failed: {}",
                     error.without_url()
                 );
                 CommitV4Error::Unavailable
             })?;
         if !response.status().is_success() {
-            eprintln!(
+            tracing::warn!(
                 "seosmith worker-v4 token lookup upstream status={}",
                 response.status().as_u16()
             );
@@ -827,7 +827,7 @@ fn log_ingest_failure(path: &str, diagnostic_id: Uuid, started: Instant, error: 
     } else {
         "transport"
     };
-    eprintln!(
+    tracing::warn!(
         "seosmith {path} diagnostic_id={diagnostic_id} upstream error={class} elapsed_ms={}",
         started.elapsed().as_millis()
     );
@@ -859,7 +859,7 @@ async fn log_ingest_server_error(
         .as_deref()
         .and_then(postgrest_error_class)
         .unwrap_or("other_or_unavailable");
-    eprintln!(
+    tracing::warn!(
         "seosmith {path} diagnostic_id={diagnostic_id} upstream status=500 database_code={class} elapsed_ms={}",
         started.elapsed().as_millis()
     );

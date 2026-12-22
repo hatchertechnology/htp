@@ -8,9 +8,10 @@ import subprocess, sys, time, uuid
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[4]
-image = 'public.ecr.aws/supabase/postgres:17.11.0.004'
+# The stock PostgreSQL image pinned in scripts/platform/stack.sh.
+image = subprocess.check_output([str(root / 'scripts/platform/stack.sh'), 'image', 'pg'], text=True).strip()
 name = 'comparison-pilot-' + uuid.uuid4().hex[:12]
-pg = ['docker', 'exec', '-i', '-e', 'PGPASSWORD=fixture-only', name, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-h', '127.0.0.1', '-d', 'postgres']
+pg = ['docker', 'exec', '-i', '-e', 'PGPASSWORD=fixture-only', name, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-h', '127.0.0.1', '-d', 'postgres']
 owner, other, site, delivery = '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000004'
 site2 = '00000000-0000-0000-0000-000000000005'
 source = "url,rule,state\nhttps://example.com/,missing_title,present"
@@ -79,6 +80,9 @@ try:
         time.sleep(1)
     else:
         raise RuntimeError('database not ready')
+    # Platform baseline (roles, auth schema), then the SQL-level claims shim this fixture always used.
+    sql((root / 'supabase/platform/baseline.sql').read_text())
+    sql("alter table auth.users alter issuer set default 'htp-fixture', alter subject set default gen_random_uuid()::text;")
     sql("""create or replace function auth.jwt() returns jsonb language sql stable as $$select coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb$$;
 create or replace function auth.uid() returns uuid language sql stable as $$select (auth.jwt()->>'sub')::uuid$$;
 grant execute on function auth.jwt(), auth.uid() to public;""")

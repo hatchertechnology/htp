@@ -5,7 +5,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[4]
 name = 'receipt-fixture-' + uuid.uuid4().hex[:12]
-pg = ['docker', 'exec', '-i', '-e', 'PGPASSWORD=fixture-only', name, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-h', '127.0.0.1', '-d', 'postgres']
+pg = ['docker', 'exec', '-i', '-e', 'PGPASSWORD=fixture-only', name, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-h', '127.0.0.1', '-d', 'postgres']
 def sql(s):
     p = subprocess.run(pg, input=s, text=True, capture_output=True)
     if p.returncode: raise RuntimeError('disposable SQL failed: ' + p.stderr[-1200:])
@@ -13,6 +13,8 @@ def sql(s):
 def ident(n): return f'00000000-0000-0000-0000-{n:012d}'
 site, owner, other, form, sub = map(ident, [3, 1, 2, 5, 7])
 query = (root/'supabase/operations/forms-pilot-receipt.sql').read_text()
+# The stock PostgreSQL image pinned in scripts/platform/stack.sh.
+image = subprocess.check_output([str(root/'scripts/platform/stack.sh'), 'image', 'pg'], text=True).strip()
 def receipt(submission=sub, who=owner, site_id=site, form_id=form):
     args = ','.join("'%s'" % x for x in [site_id, who, form_id, submission])
     out = sql('BEGIN READ ONLY; PREPARE receipt(uuid,uuid,uuid,uuid) AS\n'+query+'\nEXECUTE receipt('+args+'); COMMIT;')
@@ -37,13 +39,16 @@ def finish(proc):
 
 created=False
 try:
-    subprocess.run(['docker','run','-d','--rm','--network=none','--name',name,'--memory','4g','--shm-size','512m','--tmpfs','/var/lib/postgresql/data:rw,size=3g','-e','POSTGRES_PASSWORD=fixture-only','public.ecr.aws/supabase/postgres@sha256:e85bc10ac5b141223b289e1e8dc8d448cf3df92501917149db0366b9c5aaf053'],check=True,stdout=subprocess.DEVNULL)
+    subprocess.run(['docker','run','-d','--rm','--network=none','--name',name,'--memory','4g','--shm-size','512m','--tmpfs','/var/lib/postgresql/data:rw,size=3g','-e','POSTGRES_PASSWORD=fixture-only',image],check=True,stdout=subprocess.DEVNULL)
     created=True
     for _ in range(90):
         try:
             if sql('select 1') == '1': break
         except RuntimeError: time.sleep(1)
     else: raise RuntimeError('database not ready')
+    # Platform baseline (roles, auth schema), then the SQL-level claims shim this fixture always used.
+    sql((root/'supabase/platform/baseline.sql').read_text())
+    sql("alter table auth.users alter issuer set default 'htp-fixture', alter subject set default gen_random_uuid()::text;")  # the seed names owners by id only
     sql("""create or replace function auth.jwt() returns jsonb language sql stable as $$select coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb$$;
 create or replace function auth.uid() returns uuid language sql stable as $$select (auth.jwt()->>'sub')::uuid$$;
 grant execute on function auth.jwt(), auth.uid() to public;""")

@@ -8,8 +8,10 @@ web
 
 ## Stack
 
-Nuxt and Nuxt UI frontend, Rust API, Supabase authentication and website records,
-Google Analytics Data API, Search Console and URL Inspection, PageSpeed Insights, Chrome UX Report, Google Business Profile APIs, Fly hosting at htp.hatchtech.dev.
+Nuxt and Nuxt UI frontend, built as a static client-rendered app and served by Cloudflare at htp.hatchtech.dev (no web server of its own). Rust API at htp-api.hatchtech.dev on a Kubernetes cluster. OpenID Connect sign-in at id.hatchtech.dev. PostgreSQL website records behind the data API (PostgREST and platform functions) at htp-data.hatchtech.dev.
+Google Analytics Data API, Search Console and URL Inspection, PageSpeed Insights, Chrome UX Report, Google Business Profile APIs.
+
+History: until 2026-11-25 the dashboard was also a server-rendered Nuxt app on Fly, and until December 2026 sign-in and data access went through Supabase. Neither is part of the product now.
 
 ## Product Purpose
 
@@ -34,14 +36,14 @@ website and reading real Google Analytics data in one clear dashboard.
 - Business Profile requires Google API approval and business.manage consent; the application reads profiles and metrics without editing them.
 - Onsite reporting includes aggregate users, sessions, views and engagement, a daily traffic
   chart, acquisition channels, top pages, and device shares for a date range.
-- Supabase isolates website records by owner. Google refresh credentials are
-  encrypted in service-only database storage bound to that owner. A Supabase Edge
-  Function collects hourly snapshots, including while the user is signed out.
+- The database isolates website records by owner. Google refresh credentials are
+  encrypted in service-only database storage bound to that owner. A scheduled
+  platform function collects hourly snapshots, including while the user is signed out.
 - Dashboards read saved reports and show freshness, queued work, and sync errors.
   Disconnecting Google stops updates across devices and keeps report history.
 - Authentication, empty reports, thresholds, connection failures and quota errors
   must be explicit. No synthetic metrics appear in the application.
-- The Rust API is at htp-api.hatchtech.dev (Thor; Fly is the rollback host). Developer tools remain
+- The Rust API is at htp-api.hatchtech.dev (a Kubernetes cluster; not Fly). Developer tools remain
   accessible under /developer but are not primary dashboard navigation.
 
 ## Users

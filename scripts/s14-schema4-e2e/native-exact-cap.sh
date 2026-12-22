@@ -15,7 +15,7 @@
 #     is H2's runner unchanged.
 #
 #   scripts/s14-schema4-e2e/native-exact-cap.sh [--order prod|lexical] [--out FILE]
-# Needs podman, the PG17 image the runner uses, and the HTP release `admit` example (built here if missing).
+# Needs podman, the stock PostgreSQL 17 image the runner uses (pinned in scripts/platform/stack.sh), and the HTP release `admit` example (built here if missing).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; root="$(cd "$here/../.." && pwd)"
 order=prod; outf=""
@@ -26,7 +26,7 @@ S4FIX="${S4FIX:-/mnt/storage/worktrees/s4-x-seosmith/fixtures/contracts/s14-sche
 [[ -x "$HTP_T/release/examples/admit" ]] || ( cd "$root" && CARGO_TARGET_DIR="$HTP_T" cargo build --release --locked -p htp-s14-receiver --example admit )
 tmp="$(mktemp -d /var/tmp/s4x-native-wrap.XXXXXX)"; trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/scripts/native-wrap" "$tmp/scripts"
-ln -s "$root/supabase" "$tmp/supabase"; ln -s "$root/crates" "$tmp/crates"; ln -s "$root/scripts/s14-schema4-native" "$tmp/scripts/s14-schema4-native"
+ln -s "$root/supabase" "$tmp/supabase"; ln -s "$root/crates" "$tmp/crates"; ln -s "$root/scripts/s14-schema4-native" "$tmp/scripts/s14-schema4-native"; ln -s "$root/scripts/platform" "$tmp/scripts/platform"
 cp "$root/scripts/s14-schema4-native/run.sh" "$tmp/scripts/native-wrap/run.sh"
 
 node "$here/prep.mjs" "$S4FIX/exact-cap.json" "$tmp/cap.json" --request 00000000-0000-4000-8000-0000000000c1

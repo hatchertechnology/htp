@@ -1,4 +1,4 @@
-insert into auth.users(id) values ('00000000-0000-0000-0000-000000000001'),('00000000-0000-0000-0000-000000000002');
+-- The two accounts (…0001 owner, …0002 other) are added by run.sh with `scripts/platform/stack.sh person`.
 insert into public.websites(id,owner_id,fqdn) values ('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000001','fixture.invalid');
 insert into public.comparison_pilot_approved_sites(website_id,owner_id) values ('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000001');
 insert into public.independent_audit_imports(id,website_id,fqdn,format,source_text,source_sha256,metadata) values ('00000000-0000-0000-0000-000000000006','00000000-0000-0000-0000-000000000003','fixture.invalid','controlled-csv-v1', convert_from(decode(:'csv','base64'),'UTF8'),encode(sha256(decode(:'csv','base64')),'hex'),'{"filename":"s15-controlled.csv"}');

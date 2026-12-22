@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { launchOptions } from './identity-session.mjs'
 const base = process.env.SEARCH_FIXTURE_BASE_URL ?? 'http://127.0.0.1:4184'
-const browser=await chromium.launch({headless:true}); const page=await browser.newPage(); const errors=[];page.on('pageerror',e=>errors.push(e.message))
+const browser=await chromium.launch(launchOptions()); const page=await browser.newPage(); const errors=[];page.on('pageerror',e=>errors.push(e.message))
 try {
  await page.goto(`${base}/tests/fixtures/search-dashboard-evaluation.html`)
  await page.locator('#inspect-url').fill('https://example.com/')

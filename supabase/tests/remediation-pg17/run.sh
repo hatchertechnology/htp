@@ -2,14 +2,18 @@
 set -euo pipefail
 ROOT=$(git rev-parse --show-toplevel)
 NAME="htp-remediation-test-$$"
-IMAGE=${REMEDIATION_PG_IMAGE:-public.ecr.aws/supabase/postgres:17.11.0.004}
+# Default: the stock PostgreSQL image pinned in scripts/platform/stack.sh.
+IMAGE=${REMEDIATION_PG_IMAGE:-$("$ROOT/scripts/platform/stack.sh" image pg)}
 trap 'podman rm -f "$NAME" >/dev/null 2>&1 || true' EXIT
 podman run -d --rm --network none --name "$NAME" --tmpfs /var/lib/postgresql/data:rw,size=1g -e POSTGRES_PASSWORD=fixture "$IMAGE" >/dev/null
-psqlc() { podman exec -i "$NAME" psql -v ON_ERROR_STOP=1 -q -U supabase_admin -d postgres "$@"; }
+psqlc() { podman exec -i "$NAME" psql -v ON_ERROR_STOP=1 -q -U postgres -d postgres "$@"; }
 ready=false
 for _ in $(seq 1 60); do if podman logs "$NAME" 2>&1 | grep -q 'PostgreSQL init process complete' && psqlc -Atc 'select 1' >/dev/null 2>&1; then ready=true; break; fi; sleep 1; done
 $ready || { echo 'PostgreSQL did not start' >&2; exit 1; }
+# Platform baseline (roles, auth schema), then the SQL-level claims shim this fixture always used.
+psqlc < "$ROOT/supabase/platform/baseline.sql"
 psqlc <<'SQL'
+alter table auth.users alter issuer set default 'htp-fixture', alter subject set default gen_random_uuid()::text;
 create or replace function auth.jwt() returns jsonb language sql stable as $$select coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb$$;
 create or replace function auth.uid() returns uuid language sql stable as $$select (auth.jwt()->>'sub')::uuid$$;
 SQL

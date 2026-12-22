@@ -6,7 +6,7 @@ independent safeguards. Set flags only after the relevant migrations, narrow gra
 end-to-end checks and recovery plan are separately approved. Turning a flag off
 hides the surface; it does not undo collected data or revoke database privileges.
 
-| Capability | Web runtime variable | API runtime variable | Held behavior |
+| Capability | Web build-time variable | API runtime variable | Held behavior |
 | --- | --- | --- | --- |
 | Forms | `NUXT_PUBLIC_ROLLOUT_FORMS=true` | `HTP_ROLLOUT_FORMS=true` | Management and confirmation hidden; public ingress 503. Existing proxy trust, secrets and rate gates still apply. |
 | Saved Search evidence | `NUXT_PUBLIC_ROLLOUT_SEARCH_EVIDENCE=true` | `HTP_ROLLOUT_SEARCH_EVIDENCE=true` (API and Google worker separately) | Dataset and crawl evidence unavailable; existing Search dashboard and inspection remain; the worker omits optional previous-period and segmented provider requests. |
@@ -21,7 +21,7 @@ proxy identity and its required service and IP-hash configuration.
 
 Before and after a separately authorized deployment, run the held and enabled
 browser checks in an isolated application with synthetic authentication and
-intercepted Supabase requests (`apps/web/tests/fixtures/check-rollout-held.mjs`,
+intercepted data API requests (`apps/web/tests/fixtures/check-rollout-held.mjs`,
 `check-independent-audits.mjs` and `check-comparison-modes.mjs`, driven by
 `HTP_COMPARISON_MODE=off|read-only|full|both`). The disposable native fixtures
 `scripts/comparison-native/run.sh read` and `run.sh full` additionally exercise

@@ -1,11 +1,14 @@
 // Part B shell fixture: sign-in redirect, public routes, persisted context,
 // rolling range, pill/account removal and the single site selector. Runs
 // against the static artifact served by `npm run static:serve` (wrangler dev,
-// port 8788; loopback only, override with HTP_SHELL_ORIGIN).
+// port 8788; loopback only, override with HTP_SHELL_ORIGIN). The identity
+// provider, the HTP API and the data API are all answered by this script; any
+// other host fails the run. Set HTP_FIXTURE_CHROME to use a system Chrome.
 //
 // `NUXT_PUBLIC_ROLLOUT_FORMS_PILOT=true` at build time + HTP_SHELL_EXPECT_FORMS=1
 // checks the Forms nav item is present; the default artifact asserts it is not.
 import { chromium } from 'playwright'
+import { API_HOST, DATA_HOST, IDENTITY_CLIENT_ID, IDENTITY_STORAGE_KEY, accessTokenFor, identityProvider, launchOptions, seedIdentity } from './identity-session.mjs'
 
 const origin = process.env.HTP_SHELL_ORIGIN || 'http://127.0.0.1:8788'
 const target = new URL(origin)
@@ -32,59 +35,41 @@ const formRows = Array.from({ length: 6 }, (_, i) => ({
 const failures = []
 const pageErrors = []
 const foreignHosts = []
+const wrongBearers = []
 function check(name, ok, detail = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`)
   if (!ok) failures.push(name)
 }
-
-function sessionToken(sub, email) {
-  // Expire relative to the installed fake clock when one is in play (plan §8):
-  // a token that is valid at CLOCK_BASE stays valid under page.clock.
-  const exp = Math.floor(Math.max(Date.now(), CLOCK_BASE) / 1000) + 7 * 86400
-  const head = Buffer.from('{}').toString('base64url')
-  const body = Buffer.from(JSON.stringify({ sub, exp })).toString('base64url')
-  return { token: `${head}.${body}.fake`, exp }
-}
-
-const supabaseUser = (sub, email) => ({ id: sub, aud: 'authenticated', role: 'authenticated', email, email_confirmed_at: new Date().toISOString(), app_metadata: { provider: 'email' }, user_metadata: {} })
 
 function apiJson(data, status = 200) {
   return { status, contentType: 'application/json', body: JSON.stringify(data), headers: { 'access-control-allow-origin': '*' } }
 }
 
 // Intercepts every external request the artifact could make. The workspace API
-// returns two synthetic sites and 404s for report payloads; the auth token
-// grants return synthetic sessions. Any other host fails the run.
-function intercept(page, owner, email, apiLog) {
-  const foreign = []
+// returns two synthetic sites and 404s for report payloads; the identity
+// provider stand-in signs `owner` in. Any other host fails the run.
+function intercept(page, owner, email, apiLog, authorizations) {
+  const provider = identityProvider({ account: () => ({ sub: owner, email }), seen: authorizations })
   page.route('**/*', async route => {
     const url = new URL(route.request().url())
     if (url.hostname === target.hostname) return route.continue()
     const path = url.pathname, json = data => route.fulfill(apiJson(data))
-    if (url.hostname === 'supabase.hatchtech.dev') {
-      if (path === '/auth/v1/token') {
-        const grant = url.searchParams.get('grant_type')
-        if (grant === 'password') {
-          const body = route.request().postDataJSON() || {}
-          const sub = body.email === EMAIL2 ? OWNER2 : OWNER1
-          const mail = body.email === EMAIL2 ? EMAIL2 : EMAIL1
-          const { token, exp } = sessionToken(sub, mail)
-          return route.fulfill(apiJson({ access_token: token, refresh_token: 'fake', token_type: 'bearer', expires_in: 3600, expires_at: exp, user: supabaseUser(sub, mail) }))
-        }
-        const { token, exp } = sessionToken(owner, email)
-        return route.fulfill(apiJson({ access_token: token, refresh_token: 'fake', token_type: 'bearer', expires_in: 3600, expires_at: exp, user: supabaseUser(owner, email) }))
-      }
-      return json({})
-    }
-    if (url.hostname === 'htp-api.hatchtech.dev') {
+    if (await provider(route, url)) return
+    // Dashboard alert reads (PostgREST RPCs) are empty in this fixture.
+    if (url.hostname === DATA_HOST) return json({})
+    if (url.hostname === API_HOST) {
       apiLog.push(url.pathname + url.search)
+      const bearer = route.request().headers().authorization
+      if (bearer !== `Bearer ${accessTokenFor(owner)}`) wrongBearers.push(`${path} ${bearer}`)
+      // First call after sign-in: lets the API create the account.
+      if (path === '/secured') return json({})
       if (path === '/websites') return json({ items: [{ id: SITE1, fqdn: 'first.example.com' }, { id: SITE2, fqdn: 'second.example.com' }], has_more: false })
       // Synthetic eligible pilot form, so the Forms page renders its table.
       if (path === `/websites/${SITE1}/forms/pilot-eligibility`) return json({ eligible: true, notifications_available: true })
       if (path === `/websites/${SITE1}/forms/hosts`) return json({ items: [{ id: HOST1, hostname: 'first.example.com', verified_at: '2026-11-20T10:00:00Z' }], has_more: false })
       if (path === `/websites/${SITE1}/forms`) return json({ items: [{ id: FORM1, form_key: 'contact', name: 'Contact form', fields: [{ key: 'name', label: 'Name', kind: 'text', required: true, max_length: 200 }, { key: 'email', label: 'Email', kind: 'email', required: true, max_length: 200 }, { key: 'message', label: 'Message', kind: 'multiline', required: true, max_length: 4000 }], active: true }], has_more: false })
       if (path === `/websites/${SITE1}/forms/${FORM1}/responses`) return json({ items: formRows, has_more: false })
-      // Static owner paths drop the /api prefix (resolveWorkspaceOwnerPath).
+      // Owner paths drop the /api prefix (resolveWorkspaceOwnerPath).
       if (path === '/providers/google/connection') return json({ connected: false, configured: true, analytics: false, search: false, business: false, reauthorizationRequired: false })
       if (path === '/providers/bing/connection') return json({ connected: false, configured: true, reauthorizationRequired: false })
       return route.fulfill(apiJson({ error: 'not available in this fixture' }, 404))
@@ -92,17 +77,11 @@ function intercept(page, owner, email, apiLog) {
     foreignHosts.push(`${url.hostname}${path}`)
     return route.fulfill(apiJson({ error: 'unexpected host' }, 404))
   })
-  return foreign
-}
-
-function signedInScript(owner, email) {
-  const { token, exp } = sessionToken(owner, email)
-  return { token, exp, email, owner }
 }
 
 async function newPage(browser, { width, height, owner, email, storageSeed, clock } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, timezoneId: 'America/New_York' })
-  const apiLog = []
+  const apiLog = [], authorizations = []
   // addPage adds a page to the SAME context: localStorage is shared across
   // its pages, so a second signed-in owner on another page exercises the
   // per-owner storage key rather than Chromium's per-context isolation.
@@ -110,13 +89,8 @@ async function newPage(browser, { width, height, owner, email, storageSeed, cloc
     const useOwner = pageOwner ?? owner, useEmail = pageEmail ?? email
     const newTab = await context.newPage()
     newTab.on('pageerror', e => pageErrors.push(`${width}px: ${e.message.slice(0, 200)}`))
-    intercept(newTab, useOwner ?? OWNER1, useEmail ?? EMAIL1, apiLog)
-    if (useOwner) {
-      const session = signedInScript(useOwner, useEmail)
-      await newTab.addInitScript(({ token, exp, user }) => {
-        localStorage.setItem('sb-supabase-auth-token', JSON.stringify({ access_token: token, refresh_token: 'fake', token_type: 'bearer', expires_in: 3600, expires_at: exp, user }))
-      }, { token: session.token, exp: session.exp, user: supabaseUser(useOwner, useEmail) })
-    }
+    intercept(newTab, useOwner ?? OWNER1, useEmail ?? EMAIL1, apiLog, authorizations)
+    if (useOwner) await seedIdentity(newTab, useOwner, useEmail)
     if (storageSeed) {
       await newTab.addInitScript(({ key, value }) => localStorage.setItem(key, value), storageSeed)
     }
@@ -124,7 +98,7 @@ async function newPage(browser, { width, height, owner, email, storageSeed, cloc
   }
   const page = await addPage()
   if (clock) await page.clock.install({ time: clock })
-  return { context, page, addPage, apiLog }
+  return { context, page, addPage, apiLog, authorizations }
 }
 
 const workspaceKey = owner => `htp:workspace:v1:${owner}`
@@ -142,34 +116,41 @@ const redirectPath = async (page, pathname, timeout = 15000) => {
 }
 
 
-// 1. Sign-in redirect and return path (both viewports).
+// 1. Sign-in redirect and return path (both viewports). The page only has a
+// "Sign in" button: it leaves for the identity provider, which returns to
+// /auth/callback, and the return path rides in the sign-in state.
 async function stepSignIn(browser, width, height) {
   const s = await newPage(browser, { width, height })
+  const signInButton = () => s.page.getByRole('button', { name: 'Sign in', exact: true })
   await s.page.goto(`${origin}/websites/?tab=x`)
   await s.page.waitForURL(/\/sign-in/, { timeout: 30000 })
   const url = new URL(s.page.url())
   check(`sign-in redirect (${width})`, url.pathname === '/sign-in' && url.searchParams.get('redirect') === '/websites/?tab=x', s.page.url())
-  // Open-redirect probes through the sign-in FORM itself: signed out, a bad
-  // redirect submits to '/' via safeReturnPath, never to the crafted target.
+  check(`sign-in page has no password form (${width})`, await s.page.getByRole('textbox').count() === 0 && await s.page.locator('input[type=password]').count() === 0)
+  // Open-redirect probes through the sign-in round trip itself: signed out, a
+  // bad redirect comes back to '/' via the validated state, never to the
+  // crafted target.
   for (const probe of ['//evil.test', 'https://evil.test', '/\\evil.test', 'javascript:alert(1)']) {
-    await s.page.evaluate(() => localStorage.removeItem('sb-supabase-auth-token'))
+    await s.page.evaluate(key => localStorage.removeItem(key), IDENTITY_STORAGE_KEY)
     await s.page.goto(`${origin}/sign-in?redirect=${encodeURIComponent(probe)}`, { waitUntil: 'load' })
-    await s.page.getByLabel('Email').fill(EMAIL1)
-    await s.page.getByRole('textbox', { name: 'Password' }).fill('sup3rsecret')
-    await s.page.getByRole('button', { name: 'Sign in', exact: true }).click()
-    check(`form open-redirect blocked (${width}) ${probe}`, (await redirectPath(s.page, '/')).pathname === '/', s.page.url())
+    await signInButton().click()
+    check(`sign-in open-redirect blocked (${width}) ${probe}`, (await redirectPath(s.page, '/')).pathname === '/', s.page.url())
   }
   // Sign out again so the main flow below starts signed out.
   await s.page.evaluate(() => localStorage.clear())
+  s.authorizations.length = 0
 
   await s.page.goto(`${origin}/websites/?tab=x`)
   await s.page.waitForURL(/\/sign-in/, { timeout: 30000 })
-  await s.page.getByLabel('Email').fill(EMAIL1)
-  await s.page.getByRole('textbox', { name: 'Password' }).fill('sup3rsecret')
-  await s.page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  const landed = redirectPath(s.page, '/websites')
-  const landedUrl = (await landed)
-  check(`sign-in submit returns to the requested page (${width})`, landedUrl.pathname.replace(/\/$/, '') === '/websites' && landedUrl.searchParams.get('tab') === 'x', `${landedUrl.href}`)
+  await signInButton().click()
+  const landedUrl = await redirectPath(s.page, '/websites')
+  check(`sign-in returns to the requested page (${width})`, landedUrl.pathname.replace(/\/$/, '') === '/websites' && landedUrl.searchParams.get('tab') === 'x', `${landedUrl.href}`)
+  const request = s.authorizations[0] ?? {}
+  check(`authorization request is a PKCE code flow for this origin (${width})`, s.authorizations.length === 1 && request.client_id === IDENTITY_CLIENT_ID && request.redirect_uri === `${origin}/auth/callback` && request.response_type === 'code' && request.code_challenge_method === 'S256' && !!request.code_challenge && (request.scope ?? '').split(' ').includes('openid'), JSON.stringify(request))
+  check(`the return path does not travel to the provider (${width})`, !JSON.stringify(request).includes('tab=x'), JSON.stringify(request))
+  await s.page.getByLabel('Select website').waitFor({ timeout: 30000 })
+  const stored = JSON.parse(await s.page.evaluate(key => localStorage.getItem(key), IDENTITY_STORAGE_KEY) ?? 'null')
+  check(`session is stored for the signed-in account (${width})`, stored?.profile?.sub === OWNER1 && stored?.access_token === accessTokenFor(OWNER1), JSON.stringify(stored?.profile))
 
   // Signed-in middleware probes: a visit to /sign-in with a bad redirect lands on '/'.
   for (const probe of ['//evil.test', 'https://evil.test', '/\\evil.test', 'javascript:alert(1)']) {
@@ -188,14 +169,12 @@ async function stepPublic(browser) {
   await s.page.goto(`${origin}/forms/confirm#r:t`)
   await s.page.getByRole('heading', { name: 'Form notifications' }).waitFor({ timeout: 30000 })
   check('forms confirm stays public with its hash', new URL(s.page.url()).pathname.replace(/\/$/, '') === '/forms/confirm', s.page.url())
-  await s.page.goto(`${origin}/oauth/consent?authorization_id=abc123`)
-  const review = s.page.getByRole('link', { name: 'Sign in to review' })
-  await review.waitFor({ timeout: 30000 })
-  const href = await review.getAttribute('href')
-  // The artifact's auto-trailing-slash may normalise the consent path; the href
-  // must carry the page's actual fullPath back to /sign-in.
-  const here = new URL(s.page.url())
-  check('consent shows sign-in CTA with encoded return path', href === `/sign-in?redirect=${encodeURIComponent(here.pathname + here.search)}`, String(href))
+  // The sign-in return is public by definition. Reached without a sign-in in
+  // progress it reports the failure and offers the sign-in page; it never
+  // redirects a signed-out visitor away or shows the workspace.
+  await s.page.goto(`${origin}/auth/callback?code=synthetic&state=synthetic`)
+  await s.page.getByRole('heading', { name: 'Sign-in did not finish' }).waitFor({ timeout: 30000 })
+  check('auth callback stays public and fails closed without a sign-in in progress', new URL(s.page.url()).pathname.replace(/\/$/, '') === '/auth/callback' && await s.page.getByRole('link', { name: 'Back to sign in' }).count() === 1 && await s.page.getByLabel('Select website').count() === 0, s.page.url())
   await s.context.close()
 }
 
@@ -362,7 +341,7 @@ async function stepZone(browser, width, height) {
   await s.context.close()
 }
 
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch(launchOptions())
 try {
   await stepSignIn(browser, 1280, 800)
   await stepPublic(browser)
@@ -383,6 +362,7 @@ try {
 }
 
 check('no page errors on any surface', pageErrors.length === 0, pageErrors.join(' | '))
+check('every API request carried the signed-in account\'s bearer', wrongBearers.length === 0, wrongBearers.slice(0, 5).join(' | '))
 check('no unexpected external hosts', foreignHosts.length === 0, foreignHosts.slice(0, 5).join(' | '))
 
 if (failures.length) {

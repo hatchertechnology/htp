@@ -120,6 +120,6 @@ deployment action is authorized by this document.
   the existing `independent-audit.test.mjs` still passes with the gate held.
 
 This is not production verification. The fixtures use synthetic auth helpers and
-disposable roles, not hosted Supabase Auth. The web rollout flags and the Fly
-deployment are separate release decisions. No hosted grant, approval, import,
+disposable roles, not the production identity provider. The web rollout flags and
+the deployment are separate release decisions. No production grant, approval, import,
 save, cleanup, flag or deployment follows from this migration.

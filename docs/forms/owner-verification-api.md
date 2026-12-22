@@ -4,7 +4,7 @@ Scope: the Forms DNS verification begin and confirm steps only. Other Forms oper
 
 ## Entry points
 
-Both run as the signed-in owner. The caller's bearer is forwarded with the publishable key to the existing scoped `begin_form_host_verification` RPC and the existing `form-verify` Edge Function. No privileged key is used. Ownership, the pilot-site approval, grants, hash and expiry checks, and quota all stay in the database and the function.
+Both run as the signed-in owner. The caller's bearer is forwarded with the publishable key to the existing scoped `begin_form_host_verification` RPC and the existing `form-verify` function. No privileged key is used. Ownership, the pilot-site approval, grants, hash and expiry checks, and quota all stay in the database and the function.
 
 | Step | REST | MCP tool |
 |---|---|---|
@@ -47,5 +47,5 @@ On `verification_unknown_outcome`, do not assume success or failure, and do not 
 - The challenge token is returned only to the authorized caller and is never logged. Error values never contain it.
 - Redirects are disabled, so the bearer is never sent to another origin.
 - Only the exact hostname is accepted. No wildcard, scheme, path, port, trailing dot, or uppercase.
-- The `form-verify` Deno tests (`supabase/functions/form-verify/index_test.ts`) were run with Deno 2.9.7. The Edge Function itself is unchanged.
+- The `form-verify` Deno tests (`supabase/functions/form-verify/index_test.ts`) were run with Deno 2.9.7. The function itself is unchanged.
 - The begin RPC replaces the challenge for an existing hostname in the current migration chain. The scoped procedure under review is stated to preserve an existing active or verified proof. Owners should not begin again while a previous verification is in flight until that is confirmed.

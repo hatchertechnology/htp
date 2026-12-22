@@ -31,7 +31,7 @@ done
 [[ -d "$h1/crates/s14-receiver" ]] || { echo "H1 checkout with crates/s14-receiver required" >&2; exit 2; }
 
 MIG_DIR="${S14_MIGRATIONS_DIR:-$root/supabase/migrations}"
-PG_IMAGE="${PG_IMAGE:-public.ecr.aws/supabase/postgres:17.11.0.004}"
+PG_IMAGE="${PG_IMAGE:-$(scripts/platform/stack.sh image pg)}" # stock PostgreSQL 17, pinned in scripts/platform/stack.sh
 TARGET="${S14_TARGET_DIR:-/var/tmp/s14-schema4-native-target}"
 FIRST_NEW="20261211000000"
 PENDING=(20261202000000_seosmith_remediation.sql 20261203000000_audit_event_queue.sql 20261203000001_audit_operational_hooks.sql 20261204000000_search_bounded_dataset.sql 20261205000000_comparison_pilot_scope.sql)
@@ -89,13 +89,16 @@ echo "== timing fixture: $cap_kind, $cap_bytes bytes"
 
 # --- disposable network-none PG17 -------------------------------------------------
 echo "== starting disposable network-none PG17 ($PG_IMAGE)"
-podman run --pull=never -d --name "$pg" --network none -e POSTGRES_PASSWORD=fixture-only "$PG_IMAGE" postgres -D /var/lib/postgresql/data >/dev/null
+podman run --pull=never -d --name "$pg" --network none -e POSTGRES_PASSWORD=fixture-only "$PG_IMAGE" >/dev/null
 init_done=false
 for _ in $(seq 1 120); do podman logs "$pg" 2>&1 | grep -q 'PostgreSQL init process complete' && { init_done=true; break; }; sleep 1; done
 [[ "$init_done" == true ]] || { podman logs "$pg" >&2; exit 1; }
-for _ in $(seq 1 60); do podman exec "$pg" pg_isready -U supabase_admin -d postgres >/dev/null 2>&1 && podman exec "$pg" psql -U supabase_admin -d postgres -tAc 'select 1' >/dev/null 2>&1 && break; sleep 1; done
-adm() { podman exec -i "$pg" psql -U supabase_admin -d postgres -X -q -tA -v ON_ERROR_STOP=1 "$@"; }
+for _ in $(seq 1 60); do podman exec "$pg" pg_isready -U postgres -d postgres >/dev/null 2>&1 && podman exec "$pg" psql -U postgres -d postgres -tAc 'select 1' >/dev/null 2>&1 && break; sleep 1; done
+adm() { podman exec -i "$pg" psql -U postgres -d postgres -X -q -tA -v ON_ERROR_STOP=1 "$@"; }
 mig() { podman exec -i "$pg" psql -U postgres -d postgres -X -q -v ON_ERROR_STOP=1; }
+# The platform baseline supplies the roles and the auth schema; the two helpers below
+# replace its token mapping so SQL sessions can set the caller with a bare `sub` claim.
+adm >/dev/null <"$root/supabase/platform/baseline.sql"
 adm >/dev/null <<'SQL'
 create or replace function auth.jwt() returns jsonb language sql stable as $$select coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb$$;
 create or replace function auth.uid() returns uuid language sql stable as $$select (auth.jwt()->>'sub')::uuid$$;
@@ -122,7 +125,7 @@ tok_sha="$(printf '%s' "$token" | sha256sum | cut -d' ' -f1)"
 cap_token="native-worker-token-0000000000000000000000000002"
 cap_tok_sha="$(printf '%s' "$cap_token" | sha256sum | cut -d' ' -f1)"
 adm >/dev/null <<SQL
-insert into auth.users(id) values ('$owner'),('$nonowner'),('00000000-0000-4000-8000-0000000000cc') on conflict do nothing;
+insert into auth.users(id,issuer,subject) values ('$owner','htp-fixture','$owner'),('$nonowner','htp-fixture','$nonowner'),('00000000-0000-4000-8000-0000000000cc','htp-fixture','00000000-0000-4000-8000-0000000000cc') on conflict do nothing;
 insert into public.websites(id,owner_id,fqdn) values ('$site_id','$owner','example.com'),('$cap_site','00000000-0000-4000-8000-0000000000cc','example.com');
 insert into public.seosmith_bindings(website_id,token_sha256) values ('$site_id','$tok_sha'),('$cap_site','$cap_tok_sha');
 SQL

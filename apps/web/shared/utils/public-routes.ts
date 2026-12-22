@@ -4,7 +4,7 @@ export const SIGN_IN_PATH = '/sign-in'
 
 const PUBLIC_PATHS: readonly string[] = [
   SIGN_IN_PATH,
-  '/oauth/consent',
+  '/auth/callback',
   '/forms/confirm',
   '/auth/google/callback',
   '/auth/bing/callback',

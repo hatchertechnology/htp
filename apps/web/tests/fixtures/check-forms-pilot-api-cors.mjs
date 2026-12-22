@@ -1,5 +1,6 @@
 // Real local API -> disposable PostgREST/PG, synthetic origins and UUIDs.
 import { chromium } from 'playwright'
+import { launchOptions } from './identity-session.mjs'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:https'
 import { request } from 'node:http'
@@ -23,7 +24,7 @@ try {
  })
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)})
  const tlsPort=server.address().port
- browser=await chromium.launch({args:['--no-proxy-server',`--host-resolver-rules=MAP example.com 127.0.0.1:${tlsPort}, MAP foreign.test 127.0.0.1:${tlsPort}, MAP api.test 127.0.0.1:${tlsPort}`]})
+ browser=await chromium.launch(launchOptions({ args:['--no-proxy-server',`--host-resolver-rules=MAP example.com 127.0.0.1:${tlsPort}, MAP foreign.test 127.0.0.1:${tlsPort}, MAP api.test 127.0.0.1:${tlsPort}`]}))
  const page=await browser.newPage({ignoreHTTPSErrors:true})
  const submit=()=>page.evaluate(async()=>{try{const r=await fetch('https://api.test/public/forms/00000000-0000-0000-0000-000000000005',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({submission_id:'00000000-0000-0000-0000-000000000022',name:'Ada'})});return {status:r.status,body:await r.json()}}catch{return {error:'opaque'}}})
  const mode=process.env.FORMS_PILOT_BROWSER_MODE

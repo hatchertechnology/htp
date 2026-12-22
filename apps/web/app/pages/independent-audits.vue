@@ -7,8 +7,8 @@ const config = useRuntimeConfig().public
 const readOnly = config.rolloutComparisonsReadOnly === true
 const canWrite = config.rolloutComparisons === true && !readOnly
 const comparisonEnabled = canWrite || readOnly
-const ws = useWorkspace(), supabase = useNuxtApp().$supabase
-const independent = createIndependentAuditClient(config, ws.request, (name, args) => supabase.rpc(name, args))
+const ws = useWorkspace(), data = useNuxtApp().$data
+const independent = createIndependentAuditClient(config, ws.request, (name, args) => data.rpc(name, args))
 const snapshots = ref<any[]>([]), imports = ref<any[]>([]), selected = ref<any>(null), runs = ref<any[]>([]), run = ref(''), report = ref<any>(null)
 const importCursor = ref<any>(null), snapshotCursor = ref<any>(null), runCursor = ref<any>(null)
 const semantics = ref(CURRENT_SEMANTICS), deleteConfirmation = ref(''), exportFingerprint = ref('')

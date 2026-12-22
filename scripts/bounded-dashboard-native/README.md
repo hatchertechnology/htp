@@ -1,5 +1,12 @@
-# Local saved-detail checks
+# Local saved-detail checks (retired)
 
-Synthetic loopback fixtures only. Build the API (`cargo build -p htp-api`) and web (`cd apps/web && npm ci && npm run build`) first; the native runner requires the two locally cached container images named in `run.sh`, Podman, and the existing remediation-native issuer and seed. From the repository root, run `bash scripts/bounded-dashboard-native/run.sh`. It creates and destroys a disposable PG17 database and imports only the two checked-in synthetic reports. The native test compares receiver/API, old proxy and opt-in dashboard summaries and raw report bytes, checks browser downloads, and checks a signed nonowner denial.
+The scripts that lived here (`run.sh`, `check.mjs`, `failure-browser.mjs`, `deadline.mjs`) tested the server-rendered dashboard's same-origin proxy routes: the bounded `/api/websites/{id}/seo/audits/{run}/dashboard` route, its parity with the older `/api/.../seo/audits/{run}` proxy, and that proxy's handling of delayed, empty, cut, non-JSON and wrong-shape upstream responses and of its 120-second deadline.
 
-For delayed, empty, cut, non-JSON and wrong-shape responses, also install the locked `supabase` test dependencies and run `node scripts/bounded-dashboard-native/failure-browser.mjs` from the repository root. It uses the repository migration chain in an isolated PGlite database and a loopback mock API; it binds port 38293. The native and failure fixtures never use a hosted service. For the full 120-second stalled-auth and stalled-body checks, including authentication rejection and cancellation, run `node scripts/bounded-dashboard-native/deadline.mjs "$PWD/apps/web"` (port 38294). These tests are not a production capacity qualification.
+Those routes were removed with the dashboard's server (`apps/web/server`). The dashboard is now a static app that reads saved runs straight from the API, so there is no proxy left to test and no replacement was written here.
+
+What still applies is covered elsewhere:
+
+* The API's saved-detail read, owner and nonowner: `scripts/remediation-native/run.sh` imports the same two reports through the API and reads them back in the built dashboard.
+* The dashboard's display and exact-byte download of a saved run, and its handling of failed or malformed reads: `apps/web/tests/fixtures/check-s14-saved-display.mjs` and `check-saved-coverage.mjs` (see `apps/web/tests/fixtures/README.md`).
+
+The scripts remain in git history (last present at commit `eceac61`).

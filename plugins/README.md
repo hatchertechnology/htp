@@ -6,8 +6,8 @@ the Installed plugins list:
 [HTP in ChatGPT](https://chatgpt.com/plugins/plugins_6ae543b9ac44819199c48c1c6c6cf351)
 
 - Plugin ID: `plugins_6ae543b9ac44819199c48c1c6c6cf351`
-- Current release: `pluginrel_6ae69545088481919a3ec8450b356222`
-- Version: `1.1.0`
+- Version: `1.2.0` (published 2026-12-22 from the plugin page's Edit view; its
+  release ID was not read back)
 - Visibility: private, personal account
 - Components verified in saved release: one managed App dependency and three skills
 
@@ -16,11 +16,17 @@ creator, Kerry Hatcher; the local manifest follows that saved identity.
 
 ## Use
 
-HTP now binds to the managed **HTP connection** App:
+HTP binds to the managed App created on 2026-12-22 for the API's current
+address (`https://htp-api.hatchtech.dev/mcp/secured`). Its connection plugin is
+named **HTP connection**; the App inside it keeps its creation name,
+**HTP data connection**. The earlier App pointed at the retired Fly host, could
+not be re-addressed, and was deleted on 2026-12-22 after release 1.2.0 moved
+the plugin to the new App. A `list_websites` call from a ChatGPT chat returned
+both websites through the new App.
 
-- App ID: `asdk_app_6ae552b518e881919bea11aaa5a358cb`
-- Connection plugin: `plugin_asdk_app_6ae552b518e881919bea11aaa5a358cb`
-- [Connection settings](https://chatgpt.com/plugins/plugin_asdk_app_6ae552b518e881919bea11aaa5a358cb)
+- App ID: `asdk_app_6b2a262893d88191a4cdc569fed34891`
+- Connection plugin: `plugin_asdk_app_6b2a262893d88191a4cdc569fed34891`
+- [Connection settings](https://chatgpt.com/plugins/plugin_asdk_app_6b2a262893d88191a4cdc569fed34891)
 - Existing HTP skill plugin identity is unchanged.
 
 Complete **Connect HTP connection** in ChatGPT, then approve access on HTP.
@@ -49,10 +55,15 @@ The endpoint's separate OAuth and data tests are described in
 
 ## Update
 
-Package the contents of `htp/` as one plugin, excluding this README. Validate its
-JSON, skill frontmatter, contained references, and assets; inspect the archive.
-Use Plugin Creator's update flow with the existing plugin ID and a freshly read
-current release ID. Preserve private visibility and do not create a duplicate.
+For a small change, open the plugin page, choose **Edit** from the menu, change
+the file under **Advanced**, then **Save and publish**; the service picks the
+next version. Release 1.2.0 was made this way.
+
+For a full package, take the contents of `htp/` as one plugin, excluding this
+README. Validate its JSON, skill frontmatter, contained references, and assets;
+inspect the archive. Use Plugin Creator's update flow with the existing plugin
+ID and a freshly read current release ID. Preserve private visibility and do
+not create a duplicate.
 The server stores compatibility manifests automatically alongside the portable
 root manifest and MCP configuration.
 

@@ -1,6 +1,5 @@
-// Opt-in static dashboard build for Cloudflare Workers Static Assets.
-// Produces .output/public with no Nitro server. The default Fly build is
-// unaffected: it does not run this script and keeps SSR enabled.
+// The dashboard build: static assets for Cloudflare Workers Static Assets.
+// Produces .output/public with no Nitro server, and fails if one appears.
 import { copyFileSync, existsSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,7 +8,8 @@ import { spawnSync } from 'node:child_process'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const env = {
   ...process.env,
-  HTP_WEB_BUILD_TARGET: 'static',
+  // nuxt.config.ts already defaults to this; set here so a stray shell value
+  // cannot turn the direct-API client path off in a release build.
   NUXT_PUBLIC_STATIC_DASHBOARD: 'true',
   NUXT_TELEMETRY_DISABLED: '1',
 }

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { chromium } from '../../apps/web/node_modules/playwright/index.mjs'
-const web=`http://127.0.0.1:${process.env.WEB_PORT}`, api=`http://127.0.0.1:${process.env.API_PORT}`, issuer=`http://127.0.0.1:${process.env.ISSUER_PORT}`, site='00000000-0000-0000-0000-000000000003'
+import { dashboardSession } from '../platform/token.mjs'
+import { launchOptions } from '../../apps/web/tests/fixtures/identity-session.mjs'
+const web=process.env.WEB_ORIGIN, api=`http://127.0.0.1:${process.env.API_PORT}`, site='00000000-0000-0000-0000-000000000003'
 const owner=await readFile(`${process.env.FIXTURE_DIR}/owner.token`,'utf8'), other=await readFile(`${process.env.FIXTURE_DIR}/other.token`,'utf8')
 async function call(base,path,token,method='GET',body) { const r=await fetch(base+path,{method,headers:{authorization:`Bearer ${token}`,...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});const text=await r.text();return {status:r.status,body:text?JSON.parse(text):null} }
 async function importReport(report,reach) {
@@ -22,10 +24,12 @@ legacyMismatch.request.request_id='00000000-0000-0000-0000-000000000011'
 legacyMismatch.stop_reason='resource_limit'
 assert.equal(legacyMismatch.coverage_complete,true)
 reports.push(await importReport(legacyMismatch,'unknown'))
-const browser=await chromium.launch({headless:true});const page=await browser.newPage({viewport:{width:1280,height:900}}),errors=[]
+const browser=await chromium.launch(launchOptions());const page=await browser.newPage({viewport:{width:1280,height:900}}),errors=[]
 page.on('pageerror',e=>errors.push(e.message))
-await page.addInitScript(({token})=>localStorage.setItem('sb-127-auth-token',JSON.stringify({access_token:token,refresh_token:'fixture',token_type:'bearer',expires_in:3600,expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'00000000-0000-0000-0000-000000000001',aud:'authenticated',role:'authenticated'}})),{token:owner})
-await page.route('**/*',async route=>{const u=new URL(route.request().url());if(!['127.0.0.1','localhost'].includes(u.hostname))return route.abort();if(u.origin===web && (u.pathname.startsWith('/api/google/')||u.pathname.startsWith('/api/bing/')||u.pathname.includes('/insights/')||u.pathname.includes('/search/')||u.pathname.includes('/repository')))return route.fulfill({json:{connected:false,configured:false}});return route.continue()})
+// The dashboard calls the API from another origin, so a stand-in failure must still be readable by the page.
+const unavailable=route=>route.fulfill({status:503,headers:{'access-control-allow-origin':web},json:{error:'fixture unavailable'}})
+ await page.addInitScript(([key,value])=>localStorage.setItem(key,value),dashboardSession(owner))
+await page.route('**/*',async route=>{const u=new URL(route.request().url());if(!['127.0.0.1','localhost'].includes(u.hostname))return route.abort();return route.continue()})
 try {
  await page.goto(web,{waitUntil:'domcontentloaded'});const picker=page.getByLabel('Inspect a run',{exact:true}); await picker.waitFor({timeout:15000}).catch(async e=>{console.error('dashboard:',(await page.locator('body').innerText()).slice(0,3000),'errors:',errors);throw e})
  for(const {report,id,reach} of reports) {
@@ -42,7 +46,7 @@ try {
   await panel.locator('label').filter({hasText:'What was checked'}).locator('input').fill('A user observation');await panel.getByRole('button',{name:'Record attempt'}).click();await panel.getByText('Verification attempt recorded; no finding was automatically resolved.').waitFor()
   listed=await call(api,`/websites/${site}/seo/audits/${id}/work?finding_index=0`,owner);assert.equal(listed.body[0].notes,'edited by owner');assert.equal(listed.body[0].attempts[0].result,'unverified');assert.equal(listed.body[0].status,'done')
   const work=listed.body[0].id
-  for(const [method,path,body] of [['GET',`/api/websites/${site}/seo/audits/${id}/work?finding_index=0`,null],['POST',`/api/websites/${site}/seo/audits/${id}/work`,{finding_index:0,work:{status:'open'}}],['POST',`/api/websites/${site}/seo/work/${work}/attempts`,{result:'observed',note:'forged',delivery_id:null}]]) {const denied=await call(web,path,other,method,body);assert.equal(denied.status,403,JSON.stringify(denied))}
+  for(const [method,path,body] of [['GET',`/websites/${site}/seo/audits/${id}/work?finding_index=0`,null],['POST',`/websites/${site}/seo/audits/${id}/work`,{finding_index:0,work:{status:'open'}}],['POST',`/websites/${site}/seo/work/${work}/attempts`,{result:'observed',note:'forged',delivery_id:null}]]) {const denied=await call(api,path,other,method,body);assert.equal(denied.status,403,JSON.stringify(denied))}
   if (report.schema_version === 2) {
    for(let n=0;n<50;n++) {const attempt=await call(api,`/websites/${site}/seo/work/${work}/attempts`,owner,'POST',{delivery_id:null,result:'observed',note:`page attempt ${n}`});assert.equal(attempt.status,200)}
    const first=await call(api,`/websites/${site}/seo/audits/${id}/work?finding_index=0`,owner);assert.equal(first.body[0].attempts.length,50);assert.equal(first.body[0].attempts_more,true)
@@ -54,7 +58,7 @@ try {
    await notesDraft.fill('work in progress')
    await attemptDraft.fill('observation in progress')
    const firstHistoryPage = url => url.pathname.endsWith('/' + id + '/work') && !url.searchParams.has('before')
-   await page.route(firstHistoryPage, route => route.fulfill({status:503,json:{error:'fixture unavailable'}}))
+   await page.route(firstHistoryPage, unavailable)
    await panel.getByRole('button',{name:'Newer attempts'}).click()
    await panel.getByRole('alert').waitFor()
    assert.equal(await notesDraft.inputValue(),'work in progress')
@@ -69,7 +73,7 @@ try {
    await panel.getByText('Verification attempt recorded; no finding was automatically resolved.').waitFor()
    assert.equal(await notesDraft.inputValue(),'work in progress')
    assert.equal(await attemptDraft.inputValue(),'')
-   const attemptsUrl = new URL('/api/websites/' + site + '/seo/work/' + work + '/attempts', web).href
+   const attemptsUrl = new URL('/websites/' + site + '/seo/work/' + work + '/attempts', api).href
    const requestStarted = page.waitForRequest(attemptsUrl)
    const finishRequest = Promise.withResolvers()
    await page.route(attemptsUrl, async route => {
@@ -94,9 +98,9 @@ try {
    assert.equal(afterAttempt.body[0].attempts[0].result,'unverified')
    console.log('History pagination, retry and delayed recording preserve independent drafts')
    const findingPicker = panel.getByRole('combobox', {name:'Finding',exact:true})
-   const workRead = new URL('/api/websites/' + site + '/seo/audits/' + id + '/work', web)
+   const workRead = new URL('/websites/' + site + '/seo/audits/' + id + '/work', api)
    const failRead = url => url.pathname === workRead.pathname && url.searchParams.get('finding_index') === '1'
-   await page.route(failRead, route => route.fulfill({status:503,json:{error:'fixture unavailable'}}))
+   await page.route(failRead, unavailable)
    await findingPicker.selectOption('1')
    await panel.getByRole('alert').getByText('Work items could not load.', {exact:false}).waitFor()
    assert.equal(await panel.getByRole('button',{name:'Save work'}).count(),0)
