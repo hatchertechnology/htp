@@ -3,9 +3,9 @@ import { confirmationBody, confirmationUrl, confirmed } from '#shared/utils/form
 useHead({title:'Confirm form notifications',meta:[{name:'referrer',content:'no-referrer'}]})
 definePageMeta({ layout: 'public' })
 const config = useRuntimeConfig().public
-const formsEnabled = config.staticDashboard === true
+const formsEnabled = config.rolloutFormsVerification !== true && (config.staticDashboard === true
   ? config.rolloutFormsConfirmation === true
-  : config.rolloutForms === true && config.rolloutFormsPilot !== true
+  : config.rolloutForms === true && config.rolloutFormsPilot !== true)
 const recipient = ref(''), token = ref(''), busy = ref(false), done = ref(false), error = ref('')
 onMounted(() => { const parts=location.hash.slice(1).split(':'); recipient.value=parts[0] || ''; token.value=parts[1] || ''; history.replaceState(null,'',location.pathname) })
 async function confirm() {

@@ -4,7 +4,14 @@ export type FormsMode = 'pilot' | 'legacy'
 
 export type FormsSurface = { enabled: false } | { enabled: true; mode: FormsMode }
 
-export function formsSurface(cfg: { rolloutForms?: unknown; rolloutFormsPilot?: unknown } | null | undefined): FormsSurface {
+// The verification-only switch holds every other Forms surface: an owner can
+// prove a domain, and nothing else about Forms is shown or requested.
+export function formsVerificationOnly(cfg: { rolloutFormsVerification?: unknown } | null | undefined): boolean {
+  return cfg?.rolloutFormsVerification === true
+}
+
+export function formsSurface(cfg: { rolloutForms?: unknown; rolloutFormsPilot?: unknown; rolloutFormsVerification?: unknown } | null | undefined): FormsSurface {
+  if (formsVerificationOnly(cfg)) return { enabled: false }
   if (cfg?.rolloutFormsPilot === true) return { enabled: true, mode: 'pilot' }
   if (cfg?.rolloutForms === true) return { enabled: true, mode: 'legacy' }
   return { enabled: false }
