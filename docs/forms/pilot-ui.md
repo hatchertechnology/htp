@@ -1,5 +1,7 @@
 # Dashboard Forms page (pilot UI)
 
+This document predates the platform move of 2026-12-21. The dashboard is now always the static build: there is no Nitro server, no same-origin `/api/...` route and no "legacy" or SSR build. The API runs on a Kubernetes cluster, not Fly, and people sign in at the identity provider, not Supabase Auth. See "Deployment" in the [README](../../README.md).
+
 The Forms page (`apps/web/app/pages/forms/index.vue`, component `WebsiteForms.vue`) is a separately gated presentation, not a database authorization or activation. Which surface it shows comes from `formsSurface()` (`apps/web/shared/utils/forms-availability.ts`): `rolloutFormsPilot=true` selects the **pilot** mode and wins over the legacy flag; otherwise `rolloutForms=true` selects the **legacy** mode; with both false the page still renders its "Forms" heading and generic description plus "Forms are not available in this workspace yet"; no Forms data or controls render. Both flags default false (`apps/web/nuxt.config.ts`).
 
 ## Pilot eligibility (fails closed)

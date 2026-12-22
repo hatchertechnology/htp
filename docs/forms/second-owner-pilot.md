@@ -1,5 +1,7 @@
 # Optional second Forms owner pilot (Rust Fly source)
 
+This document predates the platform move of 2026-12-21. The dashboard is now always the static build: there is no Nitro server, no same-origin `/api/...` route and no "legacy" or SSR build. The API runs on a Kubernetes cluster, not Fly, and people sign in at the identity provider, not Supabase Auth. See "Deployment" in the [README](../../README.md).
+
 The existing `HTP_FORMS_PILOT_WEBSITE_ID` and `HTP_FORMS_PILOT_OWNER_ID`
 remain required. With no second-pair variables, behavior is unchanged.
 The inbox, save and response feature flags still default off and require exact

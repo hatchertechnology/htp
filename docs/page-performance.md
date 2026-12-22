@@ -48,7 +48,7 @@ Keep the backward-compatible history function and snapshots. If registration mus
 
 - `npm test --prefix supabase`: actual PostgreSQL-compatible migration queries test ownership, anonymous exclusion, invalid sources, distinct-URL bounds, sample expiry, retained history/provenance, disconnect and rename isolation, plus existing queue/fencing regressions.
 - `deno test --allow-env supabase/functions/google-sync`: fixed-endpoint provider stubs verify exact URL/device requests, unavailable field data, original legacy behavior and worker error/fencing behavior.
-- `npm run typecheck`, `npm test`, and `npm run build` in `apps/web`.
+- `npm run typecheck`, `npm test`, and `npm run build:static` in `apps/web`.
 - Browser QA uses a local production build with mocked authenticated reports; it does not create accounts or contact live providers.
 
 Provider definitions: [PageSpeed Insights](https://developers.google.com/speed/docs/insights/v5/about), [CrUX API](https://developer.chrome.com/docs/crux/api).

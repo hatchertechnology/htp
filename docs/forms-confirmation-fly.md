@@ -1,5 +1,7 @@
 # Static recipient confirmation
 
+This document predates the platform move of 2026-12-21. The dashboard is now always the static build: there is no Nitro server, no same-origin `/api/...` route and no "legacy" or SSR build. The API runs on a Kubernetes cluster, not Fly, and people sign in at the identity provider, not Supabase Auth. See "Deployment" in the [README](../README.md).
+
 Source-only slice. The assets-only `/forms/confirm` page selects Rust `POST /forms/confirm` only when `public.staticDashboard` and the independent `public.rolloutFormsConfirmation` are exactly true. Legacy mode retains `/api/forms/confirm` and its existing gate. The fragment remains `recipient_uuid:lowercase_64_hex_token`; mounting removes the fragment before interaction. Tokens travel only in the JSON request body. Do not capture tokens in screenshots, URLs or request logs.
 
 Rust requires exact `HTP_FORMS_CONFIRM_API=true`, `SUPABASE_URL`, and server-only `FORMS_SERVICE_KEY`. Unset flags stay off. Reuse `HTP_DASHBOARD_CORS_ORIGIN` for the single exact dashboard origin; no credentials or wildcard CORS. No owner bearer is needed: the invitation challenge is the credential. No recipient management or delivery is enabled.

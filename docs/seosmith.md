@@ -1,5 +1,7 @@
 # Seosmith audit ingestion and history
 
+The release and production verification records below are dated and predate the platform move of 2026-12-21; the Fly apps and the Supabase project they name are retired. See "Deployment" in the [README](../README.md).
+
 HTP stores each Seosmith run as an immutable audit document. It retains the
 original UTF-8 report bytes, parsed JSON, checksum, scan time, receipt time,
 ingestion method and a compact derived summary. Repeated delivery is idempotent;
@@ -37,7 +39,7 @@ A receipt is returned only after the database transaction commits.
 
 Provision `seosmith_bindings` through the privileged database management path.
 Store only the token SHA-256 in HTP, and the raw generated secret in Seosmith's
-secret mount/SOPS. Do not place Supabase service-role credentials on a crawler.
+secret mount/SOPS. Do not place the data API service credential on a crawler.
 Rotate/disable a token to revoke access, and increment generation for changed
 bindings/configuration. One Seosmith instance currently has one scoped token.
 
@@ -60,7 +62,7 @@ User-authenticated routes:
 - `GET /websites/{id}/seo/audits/{run}`: one original report and its summary.
 - `POST /websites/{id}/seo/audits/import`: `{ "report_json": "…" }`.
 
-Nuxt proxies only these fixed routes using the current verified user token.
+The dashboard calls only these fixed routes, with the signed-in user's access token.
 Worker ingestion is separate from user-JWT middleware and authenticates against
 the website-scoped secret inside the ingestion RPC. No additional frontend or
 API environment secrets are needed.
@@ -70,7 +72,7 @@ API environment secrets are needed.
 1. Apply `20261031053344_seosmith_audits.sql`, then
    `20261031053413_seosmith_history.sql` and
    `20261031053524_seosmith_explicit_function_privileges.sql` before deploying the API/frontend.
-2. Deploy the Rust API and Nuxt frontend together using the existing Fly apps.
+2. Release the Rust API and the dashboard together.
 3. Provision a worker binding or import local JSON reports.
 4. Verify exact receipts, retry deduplication, summary counts, history pagination,
    owner/cross-owner access and the technical SEO dashboard.

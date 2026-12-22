@@ -1,13 +1,20 @@
-# Native provider OAuth (Wave 1, held by default)
+# Native provider OAuth (off unless enabled)
 
-Cloudflare serves static assets only. The browser talks directly to the Rust/Fly
-API. No Worker, Pages function, Nitro OAuth proxy, or Cloudflare callback is
-required. Existing Nitro source and background collectors are unchanged.
+Cloudflare serves static assets only. The browser talks directly to the Rust
+API (`https://htp-api.hatchtech.dev`, on a Kubernetes cluster). No Worker, Pages
+function, dashboard server or Cloudflare callback is involved. The background
+collectors are unchanged.
+
+Parts of this document were written while a server-rendered ("Nitro") dashboard
+and a Fly-hosted API still existed. Both are retired (platform move of
+2026-12-21). "Nitro" below now only names the grant encryption format that the
+API and the collectors share, and the "legacy" writers and cookies it mentions
+no longer run.
 
 ## Browser contract
 
 1. POST `/providers/google/connect` or `/providers/bing/connect` with the owner's
-   Supabase Bearer token, no body, and the exact existing trusted dashboard
+   access token as Bearer, no body, and the exact existing trusted dashboard
    Origin. Use ordinary credential-free CORS (`credentials: omit`).
 2. Read `{ "url": "https://<configured-api>/auth/<provider>/start?ticket=..." }`.
    Validate the exact configured API origin, the matching provider start path,
@@ -21,16 +28,17 @@ required. Existing Nitro source and background collectors are unchanged.
 4. The API sets a host-only Secure HttpOnly SameSite=Lax state cookie, then
    redirects to Google `https://accounts.google.com/o/oauth2/v2/auth` or Bing
    `https://www.bing.com/webmasters/oauth/authorize`.
-5. Provider GET callbacks terminate directly at the Fly API:
+5. Provider GET callbacks terminate directly at the API:
    `/auth/google/callback` and `/auth/bing/callback`. Callback authentication is
    the sealed owner-bound state cookie plus constant-time state validation;
-   no Supabase bearer or dashboard cookie is expected on provider navigation.
+   no bearer token or dashboard cookie is expected on provider navigation.
 6. Redirects go only to the configured dashboard `/connections`, with exactly
    `google=<outcome>` or `bing=<outcome>`. Outcomes are `connected`, `denied`,
    `invalid_state`, `failed`, `stale_consent`; Google also supports `missing_scope`. No query
    field can supply an origin/path. Responses are private/no-store/no-referrer.
 
-Connect routes use the existing Supabase verifier (rejecting anonymous users).
+Connect routes use the API's sign-in check (see "Sign-in and access" in the
+repository README).
 CORS adds only these two POST paths, with no credential allowance or new origins.
 GET start and callback routes have no browser fetch/CORS requirement. Google
 requests Analytics and Search Console read-only scopes, offline consent and S256
@@ -43,43 +51,41 @@ provider body, or grant logging is added.
 ## Configuration and rollout
 
 `HTP_ROLLOUT_PROVIDER_OAUTH` must equal `true` to enable native OAuth. It is unset
-by default in code and explicitly `false` in fly.toml. Until enabled, new start,
-launch and callback operations return 503; existing connection status/disconnect and owner inspection
-continue through their legacy owner bridge. If enabled but incomplete/invalid,
-all native OAuth operations fail closed with 503; there is no exchange fallback
-to Nitro. Status/disconnect and owner inspection select native Rust when the gate is true.
-Status reports each provider’s configured state independently, matching Nitro;
-missing store or inspection configuration fails closed without bridge fallback.
+by default in code; the production value is part of the cluster configuration,
+which is kept outside this repository. Until enabled, start, launch and callback
+operations return 503, and connection status, disconnect and owner inspection
+answer `provider_unavailable` (503); there is no other path. If enabled but
+incomplete/invalid, all native OAuth operations fail closed with 503.
+Status reports each provider’s configured state independently;
+missing store or inspection configuration fails closed.
 
 Enabling requires all of these API environment settings (names only; no values
 are stored here):
 
-- `HTP_PROVIDER_OAUTH_API_ORIGIN`: exact HTTPS Fly API origin, no trailing slash,
+- `HTP_PROVIDER_OAUTH_API_ORIGIN`: exact HTTPS API origin, no trailing slash,
   path, query, credentials or fragment.
 - `HTP_DASHBOARD_CORS_ORIGIN`: the **existing** explicitly trusted dashboard
   origin; do not widen it. Native launches and fixed outcomes use this origin.
-- `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`: the existing grant database and
-  server-only grant-storage credential. The service credential is never returned
-  or used as owner authentication.
+- `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`: the data API address and the
+  server-only grant-storage credential (the variable names are kept from before
+  the platform move). The service credential is never returned or used as owner
+  authentication.
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_COOKIE_KEY`;
   `BING_CLIENT_ID`, `BING_CLIENT_SECRET`, `BING_COOKIE_KEY`. Both providers must be
   configured for this gate. Cookie keys are standard-base64 encoded 32-byte
-  values and must match the corresponding existing Nitro/collector keys.
+  values and must match the collectors' `GOOGLE_GRANT_KEY` and `BING_GRANT_KEY`.
 
-The static frontend's separate `rolloutProviderConnect` remains false until the
-receiver, browser contract, registrations and handshake routing are qualified.
-This change performs no activation, migration, registration, deploy or live test.
+The static frontend has a separate build-time flag,
+`NUXT_PUBLIC_ROLLOUT_PROVIDER_CONNECT`; `apps/web/STATIC-DEPLOYMENT.md` lists it
+among the production build flags.
 
 ### Redirect registrations required before enabling
 
-For the current API hostname, register these exact redirect URIs on the existing
-provider clients, retaining the existing web redirect registrations during rollout:
+For the current API hostname, register these exact redirect URIs on the
+provider clients:
 
 - Google: `https://htp-api.hatchtech.dev/auth/google/callback`
 - Bing: `https://htp-api.hatchtech.dev/auth/bing/callback`
-
-While the previous Fly host (`htp-api-kerry-hatcher.fly.dev`) is kept as a rollback,
-keep its callback registrations too.
 
 If a different API origin is selected, register its exact callback equivalents
 and configure that same origin. No Cloudflare/frontend callback URI is used by
@@ -92,12 +98,11 @@ eight per owner across both providers after expiry pruning),
 10-minute, in-process ledger, shared by this app's routes. Navigation through
 start and callback must reach the same running API process as connect. A restart,
 stop or another replica fails closed; it cannot recover a pending connection.
-Do not enable on an unqualified multi-process/auto-stop rollout. The current Fly
-configuration has auto-stop enabled and has not been changed by this patch.
-Qualify single-process continuity for the handshake window or replace this ledger
+Do not enable on a rollout with more than one API replica or one that stops
+idle instances. Qualify single-process continuity for the handshake window or replace this ledger
 with a shared expiring atomic store before activation. This limitation does not
 affect already persisted grants. Rollback disables the API gate and frontend flag;
-legacy routes and saved grants remain intact.
+saved grants remain intact.
 
 ## Grant and legacy compatibility
 
@@ -109,21 +114,20 @@ and existing data are unchanged. Encryption exactly
 matches Nitro's AES-256-GCM layout: base64url(12-byte IV || 16-byte tag || ciphertext),
 with AAD `htp_<provider>_grant:<owner UUID>` and JSON `{user,refresh,scopes}`. Access
 tokens are never stored. Existing collectors, rotation RPCs, generation fences,
-MCP/owner inspection consumers and Nitro decryptors continue using those rows.
+and MCP/owner inspection consumers continue using those rows.
 
 REST GET/DELETE `/providers/{google|bing}/connection` and MCP provider tools
 share the native grant store when the gate is true. POST
 `/websites/{id}/search/owner-inspect` and MCP URL inspection share native Google
-refresh and the existing Rust inspection implementation. The held gate preserves
-the existing Nitro bridges. Cloudflare remains static assets only.
+refresh and the existing Rust inspection implementation. While the gate is off
+these operations answer `provider_unavailable`. Cloudflare remains static assets only.
 
-Legacy browser-only Google cookies remain accessible only on the old web host.
-The API cannot read or delete another host's cookie. Migrate through existing
-Nitro before cutover, or reconnect natively. Tombstones prevent legacy migration
-from restoring an account-wide disconnected grant. No browser credential or
+Browser-only Google cookies from the retired web host cannot be read by the
+API; such accounts reconnect natively. Tombstones prevent an older grant from
+restoring an account-wide disconnected grant. No browser credential or
 caller-supplied Google token is accepted by native owner inspection.
 
-### Native operations — activation still blocked
+### Native operations
 
 `provider_management.rs` uses verified nonanonymous owner identity for grant
 reads and writes. Status projects metadata only. Disconnect creates a fresh
@@ -172,6 +176,11 @@ native cutover and do not claim safe mixed legacy/native consent activation.
 
 ### Individual ledger45 application and rollback
 
+This subsection is a record from before the platform move of 2026-12-21, when
+the database was a hosted project with a 45-entry migration ledger. Migrations
+are now applied with `scripts/platform/migrate.sh`, which applies the consent
+migration with the others.
+
 The migration was CLI-created and then ordered at `20261206000000`, after all
 currently queued migrations. It depends only on `auth.users` and the original
 Google/Bing connection tables, not remediation, event queue, bounded search or
@@ -197,8 +206,7 @@ supplies no authorization to bypass those guards. Hold native rollout, drain
 pending consent and restart the singleton before rollback or switching writers.
 Reapplication creates new epochs, so old pending callbacks fail closed.
 
-The singleton/no-auto-stop handshake requirement still blocks activation until
-qualified. No Fly settings, rollout flags, registrations or bridge code changed.
+The single-process handshake requirement above still applies.
 
 ## Synthetic verification
 

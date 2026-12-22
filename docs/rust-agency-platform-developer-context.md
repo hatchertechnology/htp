@@ -1,5 +1,7 @@
 # Rust Agency Website Management Platform
 
+This document predates the platform move of 2026-12-21. It is a proposal dated 2026-10-28; the Supabase, Fly and Nuxt server choices it describes are not how HTP is deployed now. See "Deployment" in the [README](../README.md).
+
 Developer context and proposed architecture · 2026-10-28 · Version 1.0
 
 ## 1. Purpose and provenance

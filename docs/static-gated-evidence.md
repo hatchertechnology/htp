@@ -1,5 +1,7 @@
 # Static gated evidence transport
 
+This document predates the platform move of 2026-12-21. The dashboard is now always the static build: there is no Nitro server, no same-origin `/api/...` route and no "legacy" or SSR build. The API runs on a Kubernetes cluster, not Fly, and people sign in at the identity provider, not Supabase Auth. See "Deployment" in the [README](../README.md).
+
 No rollout settings or defaults change. Static dashboard requests use the owner bearer and the configured API origin only when their existing public UI flag is exactly `true`. API rollout capabilities remain authoritative. Nitro retains its existing gates for legacy clients.
 
 ## Contract audit (before implementation)

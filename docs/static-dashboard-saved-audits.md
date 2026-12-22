@@ -1,5 +1,7 @@
 # Static dashboard: saved Seosmith audit reads
 
+This document predates the platform move of 2026-12-21. The dashboard is now always the static build: there is no Nitro server, no same-origin `/api/...` route and no "legacy" or SSR build. The API runs on a Kubernetes cluster, not Fly, and people sign in at the identity provider, not Supabase Auth. See "Deployment" in the [README](../README.md).
+
 The opt-in static dashboard (`npm run build:static`, `NUXT_PUBLIC_STATIC_DASHBOARD=true`) has no Nitro
 server. Its saved audit history and run detail therefore call the HTP API origin directly, with the
 owner's bearer token. The default Fly/SSR build is unchanged and keeps the same-origin `/api/...` proxy.

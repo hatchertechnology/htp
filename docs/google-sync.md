@@ -1,8 +1,8 @@
 # Scheduled Google reporting
 
 Google Analytics dashboards and Search Console reports are collected by the
-`google-sync` Supabase Edge Function and retained in Postgres. The Rust API reads
-snapshots using the signed-in user's identity. Neither Fly application runs a
+`google-sync` background function and retained in Postgres. The Rust API reads
+snapshots using the signed-in user's identity. The API does not run a
 scheduler. URL Inspection remains an explicit diagnostic of Google's indexed
 version, with successful observations retained in append-only history. The CLI's
 existing daily report endpoint remains live and does not create snapshots.
@@ -33,7 +33,8 @@ and stops future work, while keeping report history. Signing out does not stop w
 
 ## Scheduling and failure handling
 
-Supabase Cron invokes the Edge Function **every minute** to drain due work; each
+The platform scheduler (`supabase/functions/_platform/scheduler.ts`) calls the
+function **every minute** to drain due work; each
 successful report is next due **one hour after completion**. This avoids making
 new users wait for the next hourly tick. Each invocation processes up to twelve
 jobs sequentially, starting new jobs only within a sixty-second budget. Bounded
@@ -60,10 +61,10 @@ are never returned to clients or included in sync logs.
 ## Credentials and permissions
 
 `google_connections` stores an AES-256-GCM encrypted refresh grant bound to the
-Supabase owner ID through authenticated additional data. The same base64 32-byte
-key must be configured as Nuxt's `NUXT_GOOGLE_COOKIE_KEY` and the Edge Function's
-`GOOGLE_GRANT_KEY`. Preserve the existing Nuxt key during this migration. Key
-rotation requires re-encryption of stored grants or user reconnection.
+HTP owner ID through authenticated additional data. The same base64 32-byte
+key must be configured as the API's `GOOGLE_COOKIE_KEY` and the function's
+`GOOGLE_GRANT_KEY`. Key rotation requires re-encryption of stored grants or
+user reconnection.
 
 All three new tables have RLS enabled and are inaccessible to `anon` and
 `authenticated`. The owner-checking `request_google_report` RPC is the only user
@@ -72,54 +73,43 @@ GA4 binding, dates, and the queue bound. Worker RPCs are executable only by
 `service_role`. Worker URLs are fixed Google endpoints and Search Console
 properties are validated against the website hostname before fetching data.
 
-The Nuxt server needs `NUXT_SUPABASE_SERVICE_ROLE_KEY` for credential storage;
-it must never be a `NUXT_PUBLIC_` variable. OAuth state remains in a secure,
-encrypted, ten-minute HttpOnly cookie. A valid legacy Google grant cookie is
-migrated on its next authenticated connection check. Other users must reconnect
-once. An empty disconnected record prevents old cookies on another device from
-silently restoring a deliberately disconnected account. Existing Google testing
-mode grants may expire; production consent configuration still applies.
+The dashboard has no server and holds no credential. The API serves the Google
+connect flow and its callback and stores the grant with its server-only data
+API credential; see [provider OAuth](../apps/api/PROVIDER-OAUTH.md). OAuth
+state is kept in a secure, encrypted, ten-minute HttpOnly cookie set by the API.
+A disconnected record prevents an older grant from silently restoring a
+deliberately disconnected account. Existing Google testing mode grants may
+expire; production consent configuration still applies.
 
 ## Deployment
 
-These are repository changes until the migration, function, secrets, Cron job,
-Rust API, and Nuxt frontend have all been deployed. Deployment order:
+The function runs as a plain Deno process in the functions image
+(`ghcr.io/hatchertechnology/htp-functions`, built by
+`.github/workflows/images.yml`) on the cluster, behind the data API gateway at
+`/functions/v1/google-sync`. There is no Supabase project, Vault secret or
+`pg_net` job. Cluster manifests and secrets are kept outside this repository.
 
-1. Apply `supabase/migrations/20261030192526_google_report_sync.sql` to the existing
-   project using your normal migration deployment process.
-2. Configure Nuxt's server-only `NUXT_SUPABASE_SERVICE_ROLE_KEY`. Keep its existing
-   Google web OAuth client credentials and encryption key.
-3. Copy `supabase/functions/.env.example` to an ignored `.env` and fill it with the
-   **same web OAuth client** and encryption key as Nuxt. Generate a separate random
-   `GOOGLE_SYNC_SECRET` (`openssl rand -hex 32`). Set the Edge Function secrets:
-
-   On self-hosted Supabase (Thor), function secrets are the Kubernetes Secrets
-   `htp-functions` and `htp-functions-external` in the thor repository's
-   `supabase/` folder. Deploy the code with:
-
-   ```sh
-   scripts/deploy-functions-thor.sh
-   ```
-
-   `verify_jwt = false` is intentional: the function checks the private
-   `x-htp-sync-secret` header before using privileged credentials. A public API
-   key or user JWT cannot authorize the updater.
-4. In Supabase Vault, create `htp_project_url` with the project URL and
-   `htp_google_sync_secret` with the identical `GOOGLE_SYNC_SECRET`. Use the
-   Dashboard Vault UI rather than pasting secrets into committed SQL. Then run
-   `supabase/cron/google-sync.sql` in the SQL editor. Re-running it replaces the
-   named Cron job without creating duplicates.
-5. Deploy the Rust API and Nuxt frontend together. Connect or reconnect Google.
+1. Apply the migrations with `scripts/platform/migrate.sh` (see the README's
+   "Deployment" section).
+2. Set the function's environment from cluster secrets: the Google web OAuth
+   client (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`), `GOOGLE_GRANT_KEY` (the
+   same key as the API's `GOOGLE_COOKIE_KEY`), a separate random
+   `GOOGLE_SYNC_SECRET` (`openssl rand -hex 32`), and `SUPABASE_URL` and
+   `SUPABASE_SERVICE_ROLE_KEY`. Those two names are kept from before the
+   platform move; they now hold the data API address and its service token.
+3. Give the scheduler container the same `GOOGLE_SYNC_SECRET`. It sends the
+   secret in the `x-htp-sync-secret` header, and the function checks that
+   header before using privileged credentials. A user token cannot authorize
+   the updater. The scheduler skips a function whose secret is not set. Run
+   exactly one scheduler.
+4. Release the functions image and the API image. Connect or reconnect Google.
    The next minute tick discovers properties and collects the default reports;
    reports appear as their jobs complete.
-6. Check `cron.job_run_details`, Edge Function logs, and `google_report_jobs`
-   (`last_error`, `next_run_at`, `leased_until`). Confirm that snapshots increase
-   and that the dashboard shows a last-sync timestamp. Cron's HTTP submission
-   succeeding alone does not prove the Edge Function completed successfully;
-   inspect `net._http_response` when diagnosing invocation failures.
-
-Supabase's [scheduling guide](https://supabase.com/docs/guides/functions/schedule-functions)
-documents the Cron + pg_net + Vault pattern.
+5. Check the scheduler and function logs and `google_report_jobs`
+   (`last_error`, `next_run_at`, `leased_until`). Confirm that snapshots
+   increase and that the dashboard shows a last-sync timestamp. The scheduler
+   logs a failing job once, then hourly, and once more when it recovers; a
+   successful call to the function does not prove that every job completed.
 
 ## Local verification
 
@@ -127,7 +117,7 @@ documents the Cron + pg_net + Vault pattern.
 cargo test --workspace
 npm --prefix apps/web test
 npm --prefix apps/web run typecheck
-npm --prefix apps/web run build
+npm --prefix apps/web run build:static
 npm --prefix supabase ci
 npm --prefix supabase test
 deno check supabase/functions/google-sync/index.ts
@@ -137,7 +127,9 @@ deno test --allow-env supabase/functions/google-sync
 Database tests apply the actual migrations to a disposable PostgreSQL runtime
 (PGlite), then exercise user/service privileges, source validation, leases,
 snapshot history, failure recovery, and disconnects. This does not replace a
-hosted smoke test of Cron, Vault, Google consent, and the deployed function.
+deployed smoke test of the scheduler, Google consent, and the function.
+`scripts/platform/stack.sh test` runs the functions and the scheduler locally
+on stock images.
 
 ## Site health, conversions, and Business Profile
 
@@ -145,7 +137,7 @@ The `google_site_insights` migration extends the same queue, fencing, and snapsh
 storage. Deploy this migration before the updated worker, API, and web app.
 Existing Analytics/Search reports and the live URL Inspection diagnostic continue
 to work. No dashboard report request calls Google: the new Rust insight routes
-use user-scoped database RPCs; the Edge Function is the only report collector.
+use user-scoped database RPCs; the `google-sync` function is the only report collector.
 
 | Source | Collection | Stored data |
 | --- | --- | --- |
@@ -156,7 +148,7 @@ use user-scoped database RPCs; the Edge Function is the only report collector.
 | Business Profile contents | Hourly for linked locations | Name, categories, phones, address, website, hours, service area, open status, description, services, labels, coordinates and attributes |
 | Business Profile performance | Hourly, selected dates plus trailing 28 complete UTC dates | Daily Search/Maps impressions by device, website clicks, call-button clicks and direction requests |
 
-Set `GOOGLE_PAGESPEED_KEY` and `GOOGLE_CRUX_KEY` in the Edge Function secrets and
+Set `GOOGLE_PAGESPEED_KEY` and `GOOGLE_CRUX_KEY` in the function's environment and
 enable their respective APIs in Google Cloud. Keys are not browser configuration.
 Google OAuth credentials are not used for public PageSpeed/CrUX calls. Collection
 still follows the account connection lifecycle: disconnect stops all jobs, while
@@ -213,7 +205,7 @@ No automatic historical deletion is introduced. Existing snapshot retention and
 website/user deletion cascades apply. Operational rollout still requires applying
 the migration, configuring API keys/Google API approvals, deploying all three
 services, reconnecting consent, and selecting locations. Unit/fixture tests do
-not verify production Google API access, Cron delivery, or real customer tracking.
+not verify production Google API access, scheduled delivery, or real customer tracking.
 
 Provider references: [PageSpeed](https://developers.google.com/speed/docs/insights/v5/reference/pagespeedapi/runpagespeed),
 [CrUX](https://developer.chrome.com/docs/crux/api),

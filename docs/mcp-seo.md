@@ -9,48 +9,45 @@ https://htp-api.hatchtech.dev/mcp/secured
 ## Browser sign-in (recommended)
 
 Add the endpoint URL above as a remote HTTP MCP server in your agent and choose
-OAuth/sign in. HTP advertises Supabase Auth through its protected-resource
-metadata and `WWW-Authenticate` challenge. Compatible clients register themselves,
-open your browser, and send you to `https://htp.hatchtech.dev/oauth/consent`.
-Sign in with your existing HTP account, review the app name, account, permissions
-and return address, then choose **Approve access** or **Deny**. The client receives
-an authorization code and exchanges it with PKCE; it stores and renews its own
-tokens. There is no token to copy into the agent manually.
+OAuth/sign in. HTP names its identity provider (`https://id.hatchtech.dev`,
+OpenID Connect) in its protected-resource metadata and `WWW-Authenticate`
+challenge. Compatible clients register themselves at the provider (dynamic
+client registration), open your browser, and send you to the provider's
+sign-in. Sign in with your HTP account; accounts are by invitation. The client
+receives an authorization code and exchanges it with PKCE; it stores and renews
+its own tokens. There is no token to copy into the agent manually.
 
-OAuth 2.1 handles authorization; OpenID Connect (`openid`) identifies your account.
-Request `offline_access` for refresh tokens. Supabase owns authorization codes,
-PKCE validation, dynamic public-client registration, signing and refresh tokens.
-HTP does not collect the agent's credentials or issue its own tokens.
+The identity provider owns sign-in, authorization codes, PKCE validation,
+client registration, signing and refresh tokens. The metadata lists the scopes
+a client must request, including the one that puts this API in the token's
+audience. HTP does not collect the agent's credentials. There is no password
+form or consent page on the HTP dashboard.
 
-Manage or revoke apps under **Connections → Authorized apps**. Revocation stops
-token renewal; issued access tokens may remain usable until their expiration.
-The approval page discloses the account's existing website and repository write
-permissions as well as access to saved reports. Identity scopes do not create
-read-only database permissions. All calls remain limited by ownership and RLS.
+The dashboard has no "Authorized apps" list. To end an agent's access, sign it
+out in the agent, or ask an administrator to remove the client or your HTP role
+at the identity provider. An agent has the same
+access as the person who signed in: the account's website and repository write
+permissions as well as saved reports. Identity scopes do not create read-only
+database permissions. All calls remain limited by ownership and RLS.
 
 Discovery endpoints:
 
 - Protected resource: `https://htp-api.hatchtech.dev/.well-known/oauth-protected-resource/mcp/secured`
-- Authorization server: `https://supabase.hatchtech.dev/.well-known/oauth-authorization-server/auth/v1`
-- OIDC: `https://supabase.hatchtech.dev/auth/v1/.well-known/openid-configuration`
+- Identity provider (authorization server): `https://id.hatchtech.dev`
 
-HTP validates tokens against this project's signing keys, issuer, the Supabase
-`authenticated` audience, expiry, and non-anonymous user identity. Supabase OAuth
-tokens carry a `client_id` and use the same project audience and database
-permissions as regular user sessions; they are not separately scoped MCP-only
-credentials. Never treat them as usable only by this endpoint.
-
-For clients that only support pre-registered OAuth apps, register their exact
-callback URI in Supabase's OAuth Server settings and supply that client ID.
-Dynamic registration is enabled for clients that support it. Custom URI-scheme
-callbacks are not supported by HTP's consent page; use HTTPS or an HTTP loopback
-callback, as used by desktop MCP clients.
+The API checks every token for the provider's issuer, this API in the audience,
+expiry, and the granted HTP role. Signed tokens are verified against the
+provider's published keys. Opaque tokens, which automatically registered agents
+receive, are sent to the provider's introspection endpoint. A valid token
+without the granted role answers `403`; an administrator grants the role. See
+"Sign-in and access" in the [README](../README.md) for the full rules.
 
 ### Manual token clients
 
 Manual bearer-token access remains available. Send
-`Authorization: Bearer <Supabase access token>` on every request, and refresh it
-when it expires. Never supply a service-role key or a Google refresh token.
+`Authorization: Bearer <access token from the identity provider>` on every
+request, and refresh it when it expires. Never supply a service token or a
+Google refresh token.
 `/mcp` remains a public greeting demo; website data is available at `/mcp/secured`.
 
 ## Research workflow
@@ -116,8 +113,8 @@ is unnecessary for analysis.
 
 ## Access boundary and verification
 
-The endpoint verifies Supabase JWTs and forwards only the calling user's identity
-and the publishable key to the database. Website listing uses RLS. The read-only
+The endpoint verifies the identity provider's tokens and forwards only the
+calling user's identity to the data API. Website listing uses RLS. The read-only
 `website_saved_data` database function explicitly verifies non-anonymous ownership
 before accessing service-only tables, fixes `search_path`, and denies anonymous
 execution. It excludes OAuth grants, worker leases and privileged credentials.
@@ -128,15 +125,15 @@ and `npm test --prefix supabase`. Tests cover MCP discovery/calls, auth forwardi
 website pagination, all nine kinds, full snapshot retention, change history,
 cursors, ownership, anonymous access and rename isolation.
 
-Deploy the migration before deploying the API. Build from the repository root:
-
-```sh
-fly deploy --config apps/api/fly.toml --dockerfile apps/api/Dockerfile --remote-only --ha=false
-```
-
-No additional secrets are required.
+Apply the migration (`scripts/platform/migrate.sh`) before releasing the API.
+The API ships as the image `ghcr.io/hatchertechnology/htp-api`, built by
+`.github/workflows/images.yml`; see "Deployment" in the [README](../README.md).
 
 ## Production verification — October 30, 2026 (America/New_York)
+
+This section and the two after it are dated records. They predate the platform
+move of 2026-12-21: the Supabase Auth sign-in, consent page and
+`supabase/config.toml` they mention no longer exist.
 
 The migration was applied and the API deployed successfully. Owner-scoped
 production database RPC reads paginated every report source, full snapshot and
@@ -221,10 +218,10 @@ when dashboard tables show only the first 20. See [Bing setup](bing-sync.md).
 The protected endpoint also exposes these owner-scoped tools. All mutations use
 existing REST handlers in process, forwarding only the authenticated caller's
 bearer token. Inputs cannot select arbitrary routes, RPCs, ownership or credentials.
-No database migration or new privileged key is required. Provider operations use
-the existing HTP web service at its fixed HTTPS origin with redirects disabled;
-only the authenticated caller identity is forwarded. The web service retains
-provider grants and performs the same checks as dashboard operations.
+No database migration or new privileged key is required. Provider operations
+run in this API (native provider management, see
+[`apps/api/README.md`](../apps/api/README.md)); they answer
+`provider_unavailable` while `HTP_ROLLOUT_PROVIDER_OAUTH` is not `true`.
 
 | Tool | Inputs | Result |
 | --- | --- | --- |
@@ -303,7 +300,7 @@ structured content. Delete is marked destructive; create is non-idempotent.
 MCP request bodies allow 32 MiB to accommodate JSON-encoded audit imports, while
 the audit handler still enforces the 4,952,756-byte inclusive raw report input limit.
 
-Provider authorization/consent, authorized-app revocation and Seosmith worker
+Provider authorization/consent, revoking an agent at the identity provider and Seosmith worker
 credential provisioning remain outside these tools. They are authorization or infrastructure operations,
 not generic data writes. Never work around them using privileged database access.
 Business Profile is currently feature-paused; MCP honors that pause.
