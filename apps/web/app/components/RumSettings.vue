@@ -42,15 +42,15 @@ onBeforeUnmount(() => { generation++ })
       <label for="rum-snippet">Add this tag to every page of the website, inside <code>&lt;head&gt;</code></label>
       <textarea id="rum-snippet" class="rum-snippet" readonly rows="2" :value="setting.snippet" @focus="($event.target as HTMLTextAreaElement).select()" />
       <p>You are responsible for telling your visitors that this site measures page performance.</p>
-      <div class="form-actions">
-        <button type="button" class="refresh-control" @click="copy(setting.snippet, 'Tag copied')">Copy tag</button>
-        <button type="button" class="refresh-control" :disabled="busy" @click="save(false)">Turn off</button>
+      <div class="settings-actions">
+        <UButton type="button" @click="copy(setting.snippet, 'Tag copied')">Copy tag</UButton>
+        <UButton type="button" color="neutral" variant="outline" :loading="busy" :disabled="busy" @click="save(false)">Turn off</UButton>
       </div>
-      <p class="report-caption">Results appear under “Real users” on the overview a few minutes after the first visit. Turning this off stops collection; the tag can stay in place.</p>
+      <p class="report-caption">Results appear under “Real users” on the overview a few minutes after the first visit; choose “Include today” to see them on the first day. Turning this off stops collection; the tag can stay in place.</p>
     </template>
     <template v-else>
       <p>You are responsible for telling your visitors that this site measures page performance.</p>
-      <button type="button" class="refresh-control" :disabled="busy" @click="save(true)">Turn on</button>
+      <div class="settings-actions"><UButton type="button" :loading="busy" :disabled="busy" @click="save(true)">Turn on</UButton></div>
     </template>
   </section>
 </template>
