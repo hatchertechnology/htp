@@ -278,6 +278,51 @@ impl IngestState {
     }
 }
 
+/// The browser SDK release the page tag loads. Verified against the store.
+pub(crate) const RUM_SDK_VERSION: &str = "0.4.4";
+
+/// The page tag for one website. Every value goes in as a JSON string, with
+/// `<` escaped so the text is safe wherever a browser meets it.
+pub(crate) fn render_script(api_base: &str, key: &str, site: &Site, sdk_version: &str) -> String {
+    let quoted = |value: &str| {
+        serde_json::to_string(value)
+            .unwrap_or_else(|_| "\"\"".to_owned())
+            .replace('<', "\\u003c")
+    };
+    include_str!("rum_script.js")
+        .replace("__API__", &quoted(api_base))
+        .replace("__KEY__", &quoted(key))
+        .replace("__WEBSITE_ID__", &quoted(&site.id.to_string()))
+        .replace("__FQDN__", &quoted(&site.fqdn))
+        .replace("__SDK__", &quoted(sdk_version))
+}
+
+async fn script(State(state): State<IngestState>, Path(file): Path<String>) -> Response {
+    let Some(key) = file.strip_suffix(".js") else {
+        return done(StatusCode::NOT_FOUND, None);
+    };
+    match state.lookup.site(key).await {
+        Ok(Some(site)) => (
+            [
+                (
+                    header::CONTENT_TYPE,
+                    "application/javascript; charset=utf-8",
+                ),
+                (header::CACHE_CONTROL, "public, max-age=300"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (
+                    header::HeaderName::from_static("cross-origin-resource-policy"),
+                    "cross-origin",
+                ),
+            ],
+            render_script(&state.api_base, key, &site, RUM_SDK_VERSION),
+        )
+            .into_response(),
+        Ok(None) => done(StatusCode::NOT_FOUND, None),
+        Err(()) => done(StatusCode::SERVICE_UNAVAILABLE, None),
+    }
+}
+
 /// The API's own public origin, which page tags are told to call: the
 /// explicit setting, else the origin of the MCP resource URL. HTTPS only,
 /// except on loopback for local stacks.
@@ -306,6 +351,7 @@ pub(crate) fn router(state: Option<IngestState>) -> Router {
 pub(crate) fn router_with(state: IngestState) -> Router {
     Router::new()
         .route("/rum/i/{key}", any(ingest))
+        .route("/rum/s/{file}", axum::routing::get(script))
         .with_state(state)
 }
 

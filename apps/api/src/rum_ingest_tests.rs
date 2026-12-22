@@ -589,3 +589,103 @@ fn public_address_must_be_https_or_loopback() {
     assert!(public_base(Some("https://api.example.test/path".to_owned()), mcp).is_none());
     assert!(public_base(Some("nonsense".to_owned()), mcp).is_none());
 }
+
+fn squashed(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+#[test]
+fn script_embeds_values_as_json_strings() {
+    let odd = Site {
+        id: SITE_ID.parse().unwrap(),
+        fqdn: "a\"b</script>".to_owned(),
+    };
+    let script = render_script("https://api.example.test", KEY, &odd, RUM_SDK_VERSION);
+    assert!(script.contains("a\\\"b\\u003c/script>"));
+    assert!(!script.contains("</script>"));
+    for placeholder in [
+        "__API__",
+        "__KEY__",
+        "__WEBSITE_ID__",
+        "__FQDN__",
+        "__SDK__",
+    ] {
+        assert!(!script.contains(placeholder), "{placeholder}");
+    }
+}
+
+#[test]
+fn script_has_required_options() {
+    let script = squashed(&render_script(
+        "https://api.example.test",
+        KEY,
+        &site(),
+        RUM_SDK_VERSION,
+    ));
+    for needed in [
+        "trackUserInteractions:true",
+        "trackResources:false",
+        "trackLongTasks:true",
+        "sessionReplaySampleRate:0",
+        "sessionSampleRate:100",
+        "defaultPrivacyLevel:\"mask\"",
+        "form_start",
+        "form_submit",
+        "\"https://api.example.test\"",
+        "'/rum/i/'",
+        "openobserve-rum-slim.js",
+    ] {
+        assert!(script.contains(needed), "{needed}");
+    }
+    assert!(script.contains(&format!("\"{KEY}\"")));
+    assert!(script.contains(&format!("\"{RUM_SDK_VERSION}\"")));
+    assert_eq!(RUM_SDK_VERSION, "0.4.4");
+}
+
+#[test]
+fn script_reads_no_field_values() {
+    let template = include_str!("rum_script.js");
+    for forbidden in [".value", "FormData", "elements"] {
+        assert!(!template.contains(forbidden), "{forbidden}");
+    }
+}
+
+#[tokio::test]
+async fn script_route_404_for_disabled_key() {
+    let h = harness().await;
+    let get = |file: String| h.http.get(format!("{}/rum/s/{file}", h.url)).send();
+    assert_eq!(
+        get(format!("{}.js", "e".repeat(32)))
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    assert_eq!(get(KEY.to_owned()).await.unwrap().status(), 404);
+    assert_eq!(get(format!("{KEY}.css")).await.unwrap().status(), 404);
+}
+
+#[tokio::test]
+async fn script_route_sets_cache_headers() {
+    let h = harness().await;
+    let response = h
+        .http
+        .get(format!("{}/rum/s/{KEY}.js", h.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let headers = response.headers().clone();
+    assert!(
+        headers["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("application/javascript")
+    );
+    assert_eq!(headers["cache-control"], "public, max-age=300");
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert_eq!(headers["cross-origin-resource-policy"], "cross-origin");
+    let body = response.text().await.unwrap();
+    assert!(body.contains(&format!("\"{KEY}\"")));
+    assert!(body.contains(SITE_ID));
+}
