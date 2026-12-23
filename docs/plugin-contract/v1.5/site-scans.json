@@ -1,0 +1,123 @@
+{
+  "contractVersion": "1.5.0",
+  "extends": [
+    "1.0.0",
+    "1.1.0",
+    "1.2.0",
+    "1.3.0",
+    "1.4.0"
+  ],
+  "capability": "htp.site-scan",
+  "status": "proposed-contract; additive owner-scoped scan request and status tools; not behind a rollout flag; no deployment, scanner or host support claimed",
+  "operations": [
+    {
+      "id": "htp.request_website_scan",
+      "binding": "request_website_scan",
+      "effect": "write",
+      "authorization": "htp-owner-oauth",
+      "collection": false,
+      "idempotency": true,
+      "destructive": false,
+      "inputs": {
+        "website_id": "UUID"
+      },
+      "result": "the request outcome, when a refused request becomes possible, and the owner's scan status",
+      "resultFields": [
+        "outcome",
+        "available_at",
+        "scan"
+      ],
+      "refusalFields": [
+        "outcome",
+        "available_at",
+        "scan",
+        "error",
+        "status"
+      ]
+    },
+    {
+      "id": "htp.get_website_scan",
+      "binding": "get_website_scan",
+      "effect": "read",
+      "authorization": "htp-owner-oauth",
+      "collection": false,
+      "idempotency": true,
+      "destructive": false,
+      "inputs": {
+        "website_id": "UUID"
+      },
+      "result": "owner and current-FQDN scoped scan status",
+      "resultFields": [
+        "active",
+        "last",
+        "next_automatic_at",
+        "can_request_at",
+        "scanner_offline"
+      ]
+    }
+  ],
+  "outcomes": [
+    "created",
+    "active",
+    "too_soon"
+  ],
+  "statusFields": {
+    "active": [
+      "id",
+      "state",
+      "reason",
+      "requested_at",
+      "started_at",
+      "ahead"
+    ],
+    "last": [
+      "id",
+      "state",
+      "finished_at",
+      "error",
+      "report_saved"
+    ]
+  },
+  "activeStates": [
+    "waiting",
+    "scanning",
+    "paused"
+  ],
+  "lastStates": [
+    "done",
+    "failed"
+  ],
+  "reasons": [
+    "requested",
+    "scheduled"
+  ],
+  "failureCodes": [
+    "report_byte_limit",
+    "policy_manifest_limit",
+    "evidence_extension_limit",
+    "policy_extension_limit",
+    "htp_report_limit",
+    "report_upload_timeout",
+    "crawl_internal_error",
+    "population_mismatch",
+    "generation_invariant",
+    "store_error",
+    "adapter_deadline_exceeded",
+    "htp_delivery_conflict",
+    "htp_semantic_mismatch",
+    "htp_delivery_expired",
+    "too_many_attempts",
+    "report_unavailable",
+    "invalid_scan_request",
+    "stopped_by_operator",
+    "scan_error",
+    "site_changed",
+    "site_unreachable"
+  ],
+  "failures": {
+    "auth_required": 401,
+    "not_found": 404,
+    "too_soon": 429,
+    "unavailable": 503
+  }
+}

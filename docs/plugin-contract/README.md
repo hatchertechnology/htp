@@ -47,6 +47,11 @@ other code means events may be missing or delayed. The frozen 1.3.0 bytes and
 validator are unchanged and still reject the new codes, no host pin is promoted
 and no producer is enabled.
 
+The [site scan profile 1.5.0](v1.5/README.md) adds two owner-scoped tools,
+`request_website_scan` and `get_website_scan`, over the scan queue. They are not
+behind a rollout flag. The frozen 1.0.0 to 1.4.0 bytes are unchanged, no host pin
+is promoted, and the contract proves no scanner or deployment.
+
 ## Authorization and discovery
 
 HTP uses the host's interactive OAuth flow against the secured MCP endpoint.
@@ -65,7 +70,7 @@ Website deletion is destructive; website creation is not safely replayable.
 
 SEOsmith local execution requires explicit scope and a configured executable/private
 worker. Local operation remains usable without HTP. Never expose a public crawler.
-HTP customer scheduling additionally waits for HTP #7 authorization/orchestration.
+HTP customer scan requests use the 1.5.0 tools; HTP's own queue schedules them.
 The existing private HTTP primitives are not host adapters. SEOsmith #18 proposes
 `seosmith --database /absolute/private/run.sqlite operations` with capabilities,
 start --request FILE, status/cancel/report --id UUID, and export --id UUID --output

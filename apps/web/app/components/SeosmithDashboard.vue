@@ -17,6 +17,10 @@ const remediationEnabled = useRuntimeConfig().public.rolloutRemediation === true
 const readOrigin = { staticDashboard: useRuntimeConfig().public.staticDashboard === true, apiBaseUrl: useRuntimeConfig().public.apiBaseUrl }
 const auditPath = (run: string) => resolveSeosmithReadPath(`/api/websites/${ws.selectedId.value}/seo/audits/${run}`, readOrigin.staticDashboard, readOrigin.apiBaseUrl)
 const { runs, selected, busy, detailBusy, importing, error, notice, cursor, load, select, importFile } = useSeosmith()
+const scans = useSiteScans(() => load())
+const { status: scanStatus, busy: scanBusy } = scans
+// Only then may the empty section say so and point at "Scan now".
+const neverScanned = computed(() => !!scanStatus.value && !scanStatus.value.active && !scanStatus.value.last && !scanBusy.value)
 const urlPage = ref(1), urlSearch = ref(''), urlStatus = ref('all')
 const metric = ref<AuditMetric>('findings'), severity = ref('all'), rule = ref('all'), search = ref(''), page = ref(1)
 const fileInput = ref<HTMLInputElement | null>(null), comparisonBusy = ref(false), comparisonError = ref('')
@@ -125,10 +129,11 @@ function download() {
 </script>
 <template>
   <section class="insight-section seosmith-section" aria-labelledby="seosmith-title" :aria-busy="busy">
-    <div class="analytics-section-heading"><div><h2 id="seosmith-title">Technical SEO · Seosmith</h2><p>Every saved crawl, its findings, and how the site changes over time.</p></div><div v-if="ws.user.value && ws.selected.value" class="seo-actions"><button class="refresh-control" :disabled="busy || importing" @click="load()">Refresh audits</button><button class="refresh-control" :disabled="importing" @click="fileInput?.click()">{{ importing ? 'Saving run…' : 'Import JSON report' }}</button><input ref="fileInput" class="sr-only" type="file" accept="application/json,.json" aria-label="Import Seosmith JSON report" @change="upload" /></div></div>
+    <div class="analytics-section-heading"><div><h2 id="seosmith-title">Technical SEO · Seosmith</h2><p>Every saved crawl, its findings, and how the site changes over time.</p></div><div v-if="ws.user.value && ws.selected.value" class="seo-actions"><button class="refresh-control" :disabled="busy || importing" @click="load(); scans.refresh()">Refresh audits</button><button class="refresh-control" :disabled="importing" @click="fileInput?.click()">{{ importing ? 'Saving run…' : 'Import JSON report' }}</button><input ref="fileInput" class="sr-only" type="file" accept="application/json,.json" aria-label="Import Seosmith JSON report" @change="upload" /></div></div>
+    <SiteScanPanel :scans="scans" />
     <p v-if="error" role="alert" class="form-error">{{ error }} <button @click="load()">Try again</button></p>
     <p v-if="notice" role="status" class="form-notice">{{ notice }}</p>
-    <div v-if="!runs.length" class="report-panel chart-empty" aria-live="polite"><UIcon name="i-lucide-scan-search" /><h3>{{ !ws.user.value ? 'Sign in to see technical audits.' : !ws.selected.value ? 'Select a website for technical audits.' : busy ? 'Reading saved audits…' : error ? 'Audits could not load.' : 'No Seosmith runs saved yet.' }}</h3><p>Import a JSON report for this exact hostname, or connect a Seosmith worker. Every run is retained independently of Google and Bing.</p></div>
+    <div v-if="!runs.length" class="report-panel chart-empty" aria-live="polite"><UIcon name="i-lucide-scan-search" /><h3>{{ !ws.user.value ? 'Sign in to see technical audits.' : !ws.selected.value ? 'Select a website for technical audits.' : busy ? 'Reading saved audits…' : error ? 'Audits could not load.' : 'No Seosmith runs saved yet.' }}</h3><p v-if="ws.user.value && ws.selected.value && !busy && !error">{{ neverScanned ? 'This site has not been scanned yet. Choose Scan now, or import a JSON report for this exact hostname.' : 'No report is saved yet. You can import a JSON report for this exact hostname.' }}</p></div>
     <template v-else>
       <div class="report-panel seo-trend-panel"><header><div><h3>Audit history</h3><p class="report-caption">All dates · {{ runs.length }} runs loaded{{ cursor ? ' · more history available' : '' }}</p></div><label class="insight-control">Plot<select v-model="metric" aria-label="Audit chart metric"><option v-for="(text, key) in auditMetricLabels" :key="key" :value="key">{{ text }}</option></select></label></header><SeosmithTrend :runs="runs" :metric="metric" :selected-id="selected?.delivery_id" @select="select" /></div>
       <p v-if="runs.some(run => run.summary.schema_version === 4)" class="report-caption">Schema 4 severity totals count saved finding entries, including S14 compatibility entries. Use the findings table for technical severity and S14 classification.</p>

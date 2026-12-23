@@ -9,6 +9,9 @@ const REPOSITORY = /^\/api(\/websites\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9
 // Real user monitoring: the settings resource, and four reads that take only a time range.
 const RUM = /^\/api(\/websites\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/rum(\/(?:summary|pages|errors|forms)(?:\?from=[0-9A-Za-z%.:+-]+&to=[0-9A-Za-z%.:+-]+)?)?)$/
 
+// Site scans: read the status, or ask for one.
+const SCANS = /^\/api(\/websites\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/scans)$/
+
 // Closed owner REST mappings used by the workspace. Query/body/response shapes
 // match the Nitro proxies; the history alias also proxies to the base resource.
 export function resolveWorkspaceOwnerPath(path: string, method: unknown, staticDashboard: boolean, apiBaseUrl: unknown): string {
@@ -32,6 +35,8 @@ export function resolveWorkspaceOwnerPath(path: string, method: unknown, staticD
   if (property && method === 'PUT') return `${websiteApiOrigin(apiBaseUrl)}${property[1]}`
   const rum = RUM.exec(path)
   if (rum && (method === 'GET' || (method === 'PUT' && !rum[2]))) return `${websiteApiOrigin(apiBaseUrl)}${rum[1]}`
+  const scans = SCANS.exec(path)
+  if (scans && (method === 'GET' || method === 'POST')) return `${websiteApiOrigin(apiBaseUrl)}${scans[1]}`
   const match = REPOSITORY.exec(path)
   if (!match || !(method === 'GET' || (method === 'PUT' && !match[2]))) return path
   return `${websiteApiOrigin(apiBaseUrl)}${match[1]}${match[2] === 'issues' ? '/issues' : ''}`

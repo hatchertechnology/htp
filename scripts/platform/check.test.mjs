@@ -215,6 +215,51 @@ test('rum: site lookup is service-only', async () => {
   await rum(person(OWNER_SUBJECT), false)
   assert.deepEqual((await rumSite(service(), key)).body, [])
 })
+test('site scans: simultaneous claims hand out one scan', async () => {
+  const workerToken = 'w'.repeat(64)
+  psql(`insert into public.seosmith_workers (name, token_sha256) values ('check', encode(sha256(convert_to('${workerToken}', 'UTF8')), 'hex'))`)
+  let scan // the only one this test makes: while it is active, a claim adds none
+  try {
+    const site = psql(`select id from public.websites where fqdn = 'mine.example.com'`)
+    const requested = await call('/rpc/request_site_scan', person(OWNER_SUBJECT), { method: 'POST', body: JSON.stringify({ p_website_id: site }) })
+    assert.equal(requested.body?.outcome, 'created', JSON.stringify(requested))
+    scan = requested.body.scan.active.id
+    const claims = await Promise.all(Array.from({ length: 8 }, () => call('/rpc/claim_site_scan', service(), { method: 'POST', body: JSON.stringify({ p_token: workerToken }) })))
+    for (const claimed of claims) assert.equal(claimed.status, 200, JSON.stringify(claimed.body))
+    const handedOut = claims.filter(claimed => claimed.body !== null)
+    assert.equal(handedOut.length, 1, JSON.stringify(claims))
+    assert.equal(handedOut[0].body.request_id, scan)
+    assert.equal(psql(`select count(*) from public.site_scans where state = 'running'`), '1')
+  } finally {
+    if (scan) psql(`delete from public.site_scans where id = '${scan}'`)
+    psql(`delete from public.seosmith_workers where name = 'check'`)
+  }
+})
+test('site scans: a migration that fails part way leaves nothing behind', () => {
+  // As migrate.sh sends it: psql in autocommit. Its own database holds only what the migration refers to.
+  const run = (sql, db) => spawnSync(psqlCommand[0], [...psqlCommand.slice(1), '-d', db, '-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1'], { input: sql, encoding: 'utf8' })
+  const migration = readFileSync(new URL('../../supabase/migrations/20261223000000_site_scans.sql', import.meta.url), 'utf8')
+  const added = `select (select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname ~ 'site_scans|seosmith_workers')
+    + (select count(*) from pg_proc where pronamespace = 'public'::regnamespace) + (select count(*) from pg_trigger where not tgisinternal)`
+  psql('drop database if exists site_scans_check')
+  psql('create database site_scans_check')
+  try {
+    const stub = run(`create schema auth; create table auth.users (id uuid primary key);
+      create function auth.jwt() returns jsonb language sql as $$ select '{}'::jsonb $$;
+      create function auth.uid() returns uuid language sql as $$ select null::uuid $$;
+      create table public.websites (id uuid primary key, owner_id uuid, fqdn text); create table public.seosmith_audits (delivery_id uuid)`, 'site_scans_check')
+    assert.equal(stub.status, 0, stub.stderr)
+    // The last statement fails, whether or not a commit follows it.
+    const broken = migration.replace(/\n(commit;\s*)?$/, (_, commit) => `\nselect 1/0;\n${commit ?? ''}`)
+    const failed = run(broken, 'site_scans_check')
+    assert.notEqual(failed.status, 0)
+    assert.match(failed.stderr, /division by zero/)
+    assert.equal(run(added, 'site_scans_check').stdout.trim(), '0')
+    const applied = run(migration, 'site_scans_check')
+    assert.equal(applied.status, 0, applied.stderr)
+    assert.notEqual(run(added, 'site_scans_check').stdout.trim(), '0')
+  } finally { psql('drop database site_scans_check') }
+})
 test('migrate.sh applies nothing on a second run', () => {
   const result = spawnSync(new URL('./migrate.sh', import.meta.url).pathname, [], { encoding: 'utf8', env: { ...process.env, PSQL: process.env.HTP_STACK_PSQL } })
   assert.equal(result.status, 0, result.stderr)

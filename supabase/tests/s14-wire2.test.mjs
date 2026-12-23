@@ -5,24 +5,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile, readdir } from 'node:fs/promises'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
-import { buildSummary } from '../../scripts/s14-schema4-native/gen.mjs'
+import { FAMILIES, FOUR, V1, V2, build, hash, v2 } from './s14-report.mjs'
 
 const MIGRATION = '20261215000000_s14_wire2.sql'
 const ROLLBACK = '../rollbacks/20261215000000_s14_wire2_disable.sql'
-const V1 = 's14-wire-1/full-population-1/evidence-v1'
-const V2 = 's14-wire-2/full-population-1/evidence-v1/families-v1'
-const hash = v => createHash('sha256').update(v).digest('hex')
 const owner = '00000000-0000-0000-0000-000000000001', other = '00000000-0000-0000-0000-000000000002'
 const site = '00000000-0000-0000-0000-000000000003', site2 = '00000000-0000-0000-0000-000000000004'
 const TOKEN = 'x'.repeat(64)
 const migrations = new URL('../migrations/', import.meta.url)
 const files = (await readdir(migrations)).filter(f => f.endsWith('.sql')).sort()
 const read = path => readFile(new URL(path, import.meta.url), 'utf8')
-const contracts = JSON.parse(await read('./fixtures/contracts/v2-complete.json'))
-const RULES = contracts.evidence_contract.coverage.map(c => c.rule)
-const FOUR = ['deadend', 'little_content', 'missing_language', 'missing_description']
 
 // The whole chain up to (not including) migration 15 when `withMigration` is false.
 async function boot({ withMigration = true } = {}) {
@@ -36,7 +30,7 @@ async function boot({ withMigration = true } = {}) {
   for (const f of files.filter(f => withMigration || f !== MIGRATION)) await db.exec(await read(`../migrations/${f}`))
   await db.query('insert into auth.users values($1),($2)', [owner, other])
   await db.query("insert into public.websites(id,owner_id,fqdn) values($1,$2,'example.com'),($3,$2,'other.example')", [site, owner, site2])
-  await db.query('insert into public.seosmith_bindings(website_id,token_sha256) values($1,$2),($3,$4)', [site, hash(TOKEN), site2, hash('y'.repeat(64))])
+  await db.query("insert into public.seosmith_workers(name,token_sha256) values('scanner',$1)", [hash(TOKEN)])
   return db
 }
 const as = (db, role) => db.exec(`reset role;set role ${role}`)
@@ -47,48 +41,20 @@ const signedIn = async (db, sub = owner, anon = false) => {
 const enableV2 = db => db.exec("reset role;update public.seosmith_s14_validators set enabled=true where revision like 's14-wire-2/%'")
 const caps = async db => (await db.query('select public.seosmith_receiver_capabilities() c')).rows[0].c
 
-// A SQL-valid schema-4 report (the database binds bytes and checks S01, not admission).
-// `obs` pages carry an observation; `fails` is a list of [rule, pageIndex] failing evaluations.
-function build({ id = randomUUID(), websiteId = site, pages = 3, obs = pages, fails = null, wire = 1, families } = {}) {
-  fails ??= FOUR.flatMap(rule => Array.from({ length: obs }, (_, i) => [rule, i]))
-  const url = i => `https://example.com/p/${i}`
-  const entity = u => 'sha256:' + hash('seosmith-entity-v1\npage\n' + u)
-  const ps = Array.from({ length: pages }, (_, i) => ({ ...structuredClone(contracts.pages[0]), url: url(i), title: `Page ${i}`, links: [] }))
-  const findings = [], evaluations = []
-  const observations = Array.from({ length: obs }, (_, i) => ({ entity_id: entity(url(i)), source_locator: `/pages/${i}`, state: 'available', unknown_reason: null }))
-  for (const [rule, i] of fails) {
-    const n = findings.length, key = hash(`${rule}\n${url(i)}`)
-    findings.push({ key, rule, severity: 'warning', url: url(i), evidence: 'synthetic', evidence_items: ['synthetic'], details: {} })
-    evaluations.push({ entity_id: entity(url(i)), rule, rule_version: contracts.ruleset_version, validator_version: 's01-1',
-      eligibility: 'eligible', attempt: 'completed', outcome: 'fail', unknown_reason: null, source_locator: `/findings/${n}`,
-      actual: { state: 'source', source_locator: `/findings/${n}/evidence_items` },
-      expected: { state: 'unavailable', reason: 'legacy_expectation_not_recorded' }, confidence: 'high', finding_key: key })
-  }
-  const coverage = RULES.map(rule => {
-    const k = fails.filter(([r]) => r === rule).length, unknown_reasons = {}
-    if (obs - k > 0) unknown_reasons.legacy_not_instrumented = obs - k
-    if (pages - obs > 0) unknown_reasons.contract_limit = pages - obs
-    return { rule, entities: pages, eligible: k, ineligible: 0, eligibility_unknown: pages - k, attempted: k, not_attempted: 0,
-      attempt_unknown: pages - k, passed: 0, failed: k, not_applicable: 0, unknown: pages - k, unknown_reasons }
-  })
-  const request = { ...contracts.request, request_id: id, website_id: websiteId, binding_generation: 1 }
-  const report = {
-    schema_version: 4, engine_version: contracts.engine_version, ruleset_version: contracts.ruleset_version, request,
-    started_at: contracts.started_at, finished_at: contracts.finished_at, outcome: 'completed', stop_reason: contracts.stop_reason,
-    coverage_complete: true, pages: ps, findings,
-    policy_guidance: { synthetic: true, version: wire === 2 ? 's14-wire-2' : 's14-wire-1' },
-    evidence_contract: { version: 1, policy: contracts.evidence_contract.policy, comparison_key: contracts.evidence_contract.comparison_key,
-      observed_at: { started_at: contracts.started_at, finished_at: contracts.finished_at }, observations, evaluations, coverage,
-      truncated: pages > obs, omitted_observations: pages - obs, evaluation_coverage_complete: false },
-  }
-  if (families !== undefined) report.evidence_families = families
-  const raw = JSON.stringify(report)
-  const summary = JSON.stringify({ ...JSON.parse(buildSummary(report)), wire_contract_version: wire === 2 ? 's14-wire-2' : 's14-wire-1' })
-  return { id, report, raw, sha: hash(raw), summary, rev: wire === 2 ? V2 : V1 }
+// Ends any running scan and starts one for the delivery id; a scan that already exists is left as it is.
+async function running(db, id, websiteId = site) {
+  await db.exec('reset role')
+  if ((await db.query('select 1 from public.site_scans where id=$1', [id])).rows.length) return
+  await db.query("update public.site_scans set state='done',finished_at=now() where state='running'")
+  await db.query(`insert into public.site_scans(id,website_id,fqdn,reason,state,limits,started_at,last_report_at,attempts)
+    select $1,id,fqdn,'requested','running','{}',now(),now(),1 from public.websites where id=$2`, [id, websiteId])
 }
-const FAMILIES = { version: 1, semantics: 's14-families-1', max_bytes: 786432, budget_state: 'within_budget', families: {} }
-const v2 = (opts = {}) => build({ wire: 2, families: FAMILIES, ...opts })
-const commit = (db, f, rev = f.rev) => db.query('select public.commit_seosmith_audit_v4($1,$2,$3,$4,$5,$6) as r', [TOKEN, f.id, f.sha, f.raw, f.summary, rev]).then(r => r.rows[0].r)
+// The delivery as the API makes it, for the scan that is running for this report.
+const commit = async (db, f, rev = f.rev) => {
+  await running(db, f.id)
+  await as(db, 'service_role')
+  return (await db.query('select public.commit_seosmith_audit_v4($1,$2,$3,$4,$5,$6) as r', [TOKEN, f.id, f.sha, f.raw, f.summary, rev])).rows[0].r
+}
 const committed = async (db, f) => { await as(db, 'service_role'); return commit(db, f) }
 // The insert trigger called directly (no RPC around it), as the privileged owner.
 const insertRow = (db, f, rev = f.rev) => db.query(`insert into public.seosmith_audits(delivery_id,website_id,fqdn,generation,sha256,report,raw_report_json,ingestion_source,summary_text,summary_sha256,validator_revision)

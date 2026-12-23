@@ -1,5 +1,6 @@
 use super::*;
-use axum::{body::Body, http::Request as HttpRequest};
+use crate::worker_auth::service_key_for;
+use axum::{Json, body::Body, http::Request as HttpRequest};
 use futures_util::stream;
 use htp_s14_receiver::VALIDATOR_REVISION;
 use std::sync::{
@@ -22,9 +23,9 @@ const TOKEN: &str = "Bearer xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
 struct Upstream {
     calls: Arc<Mutex<Vec<(HeaderMap, Value)>>>,
     reply: Arc<Mutex<(u16, Value)>>,
-    /// Token lookups (`seosmith_bindings`): headers and raw query.
+    /// Token lookups (`seosmith_workers`): headers and raw query.
     lookups: Arc<Mutex<Vec<(HeaderMap, String)>>>,
-    binding: Arc<Mutex<(u16, Value)>>,
+    worker: Arc<Mutex<(u16, Value)>>,
 }
 
 impl Upstream {
@@ -33,11 +34,11 @@ impl Upstream {
             calls: Arc::default(),
             reply: Arc::new(Mutex::new((status, body))),
             lookups: Arc::default(),
-            binding: Arc::new(Mutex::new((200, json!([{"website_id": Uuid::nil()}])))),
+            worker: Arc::new(Mutex::new((200, json!([{"id": Uuid::nil()}])))),
         }
     }
-    fn binding_replies(&self, status: u16, body: Value) {
-        *self.binding.lock().unwrap() = (status, body);
+    fn worker_replies(&self, status: u16, body: Value) {
+        *self.worker.lock().unwrap() = (status, body);
     }
     async fn serve(&self) -> String {
         let me = self.clone();
@@ -55,7 +56,7 @@ impl Upstream {
                 }),
             )
             .route(
-                "/rest/v1/seosmith_bindings",
+                "/rest/v1/seosmith_workers",
                 axum::routing::get(
                     move |headers: HeaderMap, axum::extract::RawQuery(query): axum::extract::RawQuery| {
                         let me = lookup.clone();
@@ -64,7 +65,7 @@ impl Upstream {
                                 .lock()
                                 .unwrap()
                                 .push((headers, query.unwrap_or_default()));
-                            let (status, body) = me.binding.lock().unwrap().clone();
+                            let (status, body) = me.worker.lock().unwrap().clone();
                             (StatusCode::from_u16(status).unwrap(), Json(body))
                         }
                     },
@@ -84,12 +85,18 @@ fn receipt(id: Uuid, sha: &str) -> Value {
     json!({"delivery_id": id, "sha256": sha, "accepted": true})
 }
 
+fn auth(url: &str, service_key: Option<String>) -> Arc<WorkerAuth> {
+    Arc::new(WorkerAuth::new(
+        WebsiteStore::new(url, "publishable"),
+        service_key,
+    ))
+}
+
 fn state(url: &str) -> State14 {
     State14 {
         store: WebsiteStore::new(url, "publishable"),
-        service_key: Some(SERVICE_KEY.into()),
+        auth: auth(url, Some(SERVICE_KEY.into())),
         intake: Arc::new(Semaphore::new(1)),
-        lookup: Arc::new(Semaphore::new(4)),
         request_budget: Duration::from_secs(120),
         body_deadline: Duration::from_secs(60),
         permit: Arc::new(Semaphore::new(1)),
@@ -156,7 +163,7 @@ async fn gate_off_is_503_without_polling_the_body() {
         ))))
     }));
     let mut closed = state("http://127.0.0.1:1");
-    closed.service_key = None;
+    closed.auth = auth("http://127.0.0.1:1", None);
     let response = router_with(closed)
         .oneshot(
             HttpRequest::builder()
@@ -434,7 +441,7 @@ async fn outer_timeout_keeps_the_permit_until_the_closure_ends() {
         .unwrap();
     let (status, json_body) = status_and_body(timed_out).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(json_body["error"], "validation_unavailable");
+    assert_eq!(json_body["error"], "validation_timeout");
     // The request returned, the closure is still running: busy, not a free slot.
     let second = app
         .clone()
@@ -447,7 +454,7 @@ async fn outer_timeout_keeps_the_permit_until_the_closure_ends() {
     // A free slot: the slow validator runs again and times out again (not busy).
     let (status, json_body) = status_and_body(third).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(json_body["error"], "validation_unavailable");
+    assert_eq!(json_body["error"], "validation_timeout");
     assert_eq!(upstream.count(), 0);
 }
 
@@ -464,7 +471,35 @@ async fn expired_receiver_deadline_is_retryable_not_a_verdict() {
         .unwrap();
     let (status, body) = status_and_body(response).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body["error"], "validation_unavailable");
+    assert_eq!(body["error"], "validation_timeout");
+}
+
+/// Not a matter of time, so not a "too slow" answer.
+#[tokio::test]
+async fn a_validator_that_breaks_is_unavailable_not_too_slow() {
+    fn stub(_: &[u8], _: Instant) -> Result<Admitted, AdmissionError> {
+        Err(AdmissionError {
+            stage: htp_s14_receiver::AdmissionStage::Inspection,
+            error: InspectionError::SemanticValidationNotImplemented,
+        })
+    }
+    fn broken(_: &[u8], _: Instant) -> Result<Admitted, AdmissionError> {
+        panic!("synthetic")
+    }
+    let upstream = Upstream::replying(200, json!({}));
+    let url = upstream.serve().await;
+    for validate in [stub as Validator, broken] {
+        let (id, _, body) = envelope(FIXTURE);
+        let mut faulty = state(&url);
+        faulty.validate = validate;
+        let response = router_with(faulty)
+            .oneshot(post_request(id, body))
+            .await
+            .unwrap();
+        let (status, body) = status_and_body(response).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], "validation_unavailable");
+    }
 }
 
 async fn database_says(status: u16, message: &str, code: &str) -> (StatusCode, Value) {
@@ -526,10 +561,18 @@ async fn database_errors_follow_the_h2_contract() {
         (500, "s14_schema4_rows_exist", "55000", 503, "unavailable"),
         (
             500,
-            "canceling statement due to statement timeout",
+            "canceling statement due to user request",
             "57014",
             503,
             "unavailable",
+        ),
+        // The database had the report and ran out of time over it.
+        (
+            500,
+            "canceling statement due to statement timeout",
+            "57014",
+            503,
+            "commit_timeout",
         ),
     ];
     for (upstream_status, message, code, want, name) in cases {
@@ -540,6 +583,77 @@ async fn database_errors_follow_the_h2_contract() {
             "{message}"
         );
     }
+}
+
+/// The request budget can end before the database's own limit does.
+#[tokio::test]
+async fn a_commit_without_an_answer_in_time_is_too_slow_and_no_connection_is_not() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent = (silent.local_addr().unwrap(), silent);
+    for (url, name) in [
+        (format!("http://{}", silent.0), "commit_timeout"),
+        ("http://127.0.0.1:1".to_owned(), "unavailable"),
+    ] {
+        let commit = CommitV4 {
+            p_token: "t",
+            p_delivery_id: Uuid::nil(),
+            p_sha256: "s",
+            p_report_json: "{}",
+            p_summary_text: "{}",
+            p_validator_revision: "v",
+        };
+        let failure = WebsiteStore::new(&url, "publishable")
+            .commit_seosmith_v4(SERVICE_KEY, &commit, Duration::from_millis(200))
+            .await
+            .unwrap_err();
+        let (status, body) = status_and_body(commit_response(failure)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body, json!({"error": name}));
+    }
+}
+
+/// The answer can also stop half way, whatever its status.
+#[tokio::test]
+async fn a_commit_answer_that_stops_half_way_is_too_slow() {
+    let mut failures = Vec::new();
+    for status in ["200 OK", "500 Internal Server Error"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let half = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{{\"accepted\""
+        );
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            // An answer before the request would be a broken connection.
+            socket.read_u8().await.unwrap();
+            socket.write_all(half.as_bytes()).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let commit = CommitV4 {
+            p_token: "t",
+            p_delivery_id: Uuid::nil(),
+            p_sha256: "s",
+            p_report_json: "{}",
+            p_summary_text: "{}",
+            p_validator_revision: "v",
+        };
+        let result = WebsiteStore::new(&url, "publishable")
+            .commit_seosmith_v4(SERVICE_KEY, &commit, Duration::from_millis(500))
+            .await;
+        failures.push(result.unwrap_err());
+    }
+    assert_eq!(failures, [CommitV4Error::Timeout, CommitV4Error::Timeout]);
+}
+
+#[tokio::test]
+async fn scan_not_active_is_409_and_scan_mismatch_is_422() {
+    let (status, body) = database_says(500, "scan_not_active", "55000").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body, json!({"error": "scan_not_active"}));
+    let (status, body) = database_says(400, "scan_mismatch", "22023").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body, json!({"error": "semantic_mismatch", "stage": "scan"}));
 }
 
 #[tokio::test]
@@ -742,7 +856,10 @@ async fn a_gate_that_resolves_closed_never_polls_the_body_end_to_end() {
         ))))
     }));
     let mut closed = state("http://127.0.0.1:1");
-    closed.service_key = service_key_for(Some("TRUE"), Some(SERVICE_KEY));
+    closed.auth = auth(
+        "http://127.0.0.1:1",
+        service_key_for(Some("TRUE"), Some(SERVICE_KEY)),
+    );
     let mut request = post_request(Uuid::new_v4(), Vec::new());
     *request.body_mut() = body;
     let response = router_with(closed).oneshot(request).await.unwrap();
@@ -756,7 +873,7 @@ async fn a_gate_that_resolves_open_serves_the_route() {
     let upstream = Upstream::replying(200, receipt(id, &sha));
     let url = upstream.serve().await;
     let mut open = state(&url);
-    open.service_key = service_key_for(Some("true"), Some(SERVICE_KEY));
+    open.auth = auth(&url, service_key_for(Some("true"), Some(SERVICE_KEY)));
     let response = router_with(open)
         .oneshot(post_request(id, body))
         .await
@@ -795,7 +912,7 @@ fn counting(_: &[u8], _: Instant) -> Result<Admitted, AdmissionError> {
 #[tokio::test]
 async fn an_unknown_token_is_403_before_admit_and_holds_no_permit() {
     let upstream = Upstream::replying(200, json!({}));
-    upstream.binding_replies(200, json!([]));
+    upstream.worker_replies(200, json!([]));
     let url = upstream.serve().await;
     let (id, _, body) = envelope(FIXTURE);
     let mut known = state(&url);
@@ -821,12 +938,15 @@ async fn an_unknown_token_is_403_before_admit_and_holds_no_permit() {
         )));
         assert_eq!(lookups[0].0["apikey"], SERVICE_KEY);
         assert!(!lookups[0].1.contains("xxxxxxxx"));
+        assert!(lookups[0].1.contains("select=id"));
+        // A disabled worker passes this pre-check; the database decides.
+        assert!(!lookups[0].1.contains("enabled"));
     }
     // With the validation slot busy, a bogus token still gets its 403, not 429.
-    upstream.binding_replies(200, json!([{"website_id": Uuid::nil()}]));
+    upstream.worker_replies(200, json!([{"id": Uuid::nil()}]));
     let busy_run = tokio::spawn(app.clone().oneshot(post_request(id, body.clone())));
     tokio::time::sleep(Duration::from_millis(150)).await;
-    upstream.binding_replies(200, json!([]));
+    upstream.worker_replies(200, json!([]));
     let bogus = app.clone().oneshot(post_request(id, body)).await.unwrap();
     assert_eq!(bogus.status(), StatusCode::FORBIDDEN);
     busy_run.await.unwrap().unwrap();
@@ -835,7 +955,7 @@ async fn an_unknown_token_is_403_before_admit_and_holds_no_permit() {
 #[tokio::test]
 async fn a_failing_token_lookup_is_retryable_not_a_verdict() {
     let upstream = Upstream::replying(200, json!({}));
-    upstream.binding_replies(500, json!({"message": "boom"}));
+    upstream.worker_replies(500, json!({"message": "boom"}));
     let url = upstream.serve().await;
     let (id, _, body) = envelope(FIXTURE);
     let response = router_with(state(&url))
@@ -871,11 +991,11 @@ async fn a_busy_intake_is_503_at_once_and_the_body_is_not_polled() {
 
 #[tokio::test]
 async fn a_full_lookup_cap_is_503_busy_with_no_outbound_call() {
-    let upstream = Upstream::replying(200, json!([{"website_id": Uuid::new_v4()}]));
+    let upstream = Upstream::replying(200, json!([{"id": Uuid::new_v4()}]));
     let url = upstream.serve().await;
     let held = state(&url);
     let slots: Vec<_> = (0..4)
-        .map(|_| held.lookup.clone().try_acquire_owned().unwrap())
+        .map(|_| held.auth.lookup.clone().try_acquire_owned().unwrap())
         .collect();
     let response = router_with(held)
         .oneshot(post_request(Uuid::new_v4(), Vec::new()))

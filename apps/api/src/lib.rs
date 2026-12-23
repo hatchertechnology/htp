@@ -29,8 +29,10 @@ mod rum_settings;
 mod s14_worker;
 pub mod search;
 mod seosmith;
+mod site_scans;
 pub mod telemetry;
 pub mod websites;
+mod worker_auth;
 
 use axum::{Json, Router, middleware, routing::get};
 use htp_shared::MessageResponse;
@@ -96,7 +98,9 @@ pub fn app_with_capabilities(
     let provider_oauth = provider_oauth::OAuth::from_env();
     let rum = rum_ingest::IngestState::from_env();
     let seosmith_ingest = seosmith::ingest_router(websites.clone());
-    let s14_policy_ingest = s14_worker::router(websites.clone());
+    let worker_auth = worker_auth::WorkerAuth::from_env(websites.clone());
+    let scan_worker = site_scans::worker_router(websites.clone(), worker_auth.clone());
+    let s14_policy_ingest = s14_worker::router(websites.clone(), worker_auth);
     let mcp_limit = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
     let mcp_routes = Router::new()
         .nest_service(
@@ -161,6 +165,7 @@ pub fn app_with_capabilities(
             websites.clone(),
             rum.as_ref().map(|rum| rum.api_base.clone()),
         ))
+        .merge(site_scans::router(websites.clone()))
         .merge(websites::router(websites))
         .layer(middleware::from_fn_with_state(capabilities, rollout_gate))
         .layer(middleware::from_fn_with_state(auth, auth::require_user));
@@ -176,6 +181,7 @@ pub fn app_with_capabilities(
         .merge(provider_oauth.public())
         .merge(seosmith_ingest)
         .merge(s14_policy_ingest)
+        .merge(scan_worker)
         .merge(form_ingress::router())
         .merge(rum_ingest::router(rum.clone()))
         .merge(form_confirmation::router())

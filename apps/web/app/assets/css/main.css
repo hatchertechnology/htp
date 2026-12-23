@@ -316,6 +316,9 @@ h1{font-size:30px} h2{font-size:21px} .desk-rail{flex-wrap:wrap;gap:10px;padding
 
 .seosmith-section { margin-block: 36px; }
 .seo-actions { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.insight-section .seo-scan-panel { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; padding-block: 14px; }
+.seo-scan-panel > div { flex: 1 1 260px; min-width: 0; }
+.seo-scan-panel p { margin: 0; overflow-wrap: anywhere; }
 .seo-trend-panel { margin-top: 20px; padding: 22px; }
 .seo-trend-panel header, .seo-findings header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .seo-trend-panel h3, .seo-findings h3 { margin: 0; }

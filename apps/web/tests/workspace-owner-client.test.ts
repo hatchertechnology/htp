@@ -114,3 +114,18 @@ it('static dashboard: leaves every other RUM-shaped path alone', () => {
   ] as const) expect(resolveWorkspaceOwnerPath(path, method, true, rumApi)).toBe(path)
   expect(resolveWorkspaceOwnerPath(`/api/websites/${rumSite}/rum`, 'GET', false, rumApi)).toBe(`/api/websites/${rumSite}/rum`)
 })
+
+it('static dashboard: sends a site’s scan status and scan request to the API', () => {
+  const path = `/api/websites/${id}/scans`
+  for (const method of ['GET', 'POST']) {
+    expect(resolveWorkspaceOwnerPath(path, method, true, `${base}/`)).toBe(`${base}/websites/${id}/scans`)
+    expect(resolveWorkspaceOwnerPath(path, method, false, undefined)).toBe(path)
+  }
+})
+it('static dashboard: leaves every other scan-shaped path alone', () => {
+  for (const [other, method] of [
+    ...['PUT', 'PATCH', 'DELETE', 'post', undefined].map(method => [`/api/websites/${id}/scans`, method]),
+    ...[`/api/websites/${id}/scans/`, `/api/websites/${id}/scans/extra`, `/api/websites/${id}/scans?x=1`, `/api/websites/${id}/scan`, '/api/websites/not-a-uuid/scans']
+      .flatMap(other => [[other, 'GET'], [other, 'POST']]),
+  ]) expect(resolveWorkspaceOwnerPath(other!, method, true, base)).toBe(other)
+})

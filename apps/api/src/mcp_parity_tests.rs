@@ -1,5 +1,6 @@
-//! Synthetic tests for the profile-1.4 lifecycle and remediation reads: no JWT
-//! construction, hosted endpoints or provider calls.
+//! Synthetic tests for the profile-1.4 lifecycle and remediation reads and the
+//! profile-1.5 site scan tools: no JWT construction, hosted endpoints or provider
+//! calls.
 use super::*;
 use axum::{Json, Router, http::HeaderMap, routing::post};
 use rmcp::handler::server::{tool::Extension, wrapper::Parameters};
@@ -95,6 +96,15 @@ async fn fixture(
             json!({"version":1,"episodes":[],"has_more":false,"next_cursor":null,"availability":"producer_active","producer":{"operations_enabled":true}}),
             200,
         ));
+    fixture_over(upstream, capabilities, seen, hits).await
+}
+
+async fn fixture_over(
+    upstream: Router,
+    capabilities: crate::RolloutCapabilities,
+    seen: Seen,
+    hits: Arc<AtomicUsize>,
+) -> Fixture {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
@@ -115,10 +125,13 @@ async fn fixture(
             crate::form_responses::ResponseWriter::new(&origin, "t"),
         ),
         tool_router: website_tool_router(false),
-        // The same composition `secured_service_with` builds for lifecycle and remediation.
-        management: crate::seosmith::read_router(store).layer(
-            axum::middleware::from_fn_with_state(capabilities, parity_gate),
-        ),
+        // The same composition `secured_service_with` builds for these tools.
+        management: crate::seosmith::read_router(store.clone())
+            .merge(crate::site_scans::router(store))
+            .layer(axum::middleware::from_fn_with_state(
+                capabilities,
+                parity_gate,
+            )),
         exports: Arc::default(),
     };
     Fixture {
@@ -491,5 +504,150 @@ async fn event_reads_pass_a_real_producer_state_through_unchanged() {
             "producer object passes through"
         );
         assert!(value[key].is_array());
+    }
+}
+
+/// One scan function answering `reply`, with every rollout flag off: the scan
+/// tools are not held by one.
+async fn scan_fixture(name: &'static str, reply: Value) -> Fixture {
+    let seen: Seen = Arc::default();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let upstream = rpc_route(name, seen.clone(), hits.clone(), reply, 200);
+    fixture_over(upstream, crate::RolloutCapabilities::default(), seen, hits).await
+}
+
+fn scan_status() -> Value {
+    json!({
+        "active": {"id": RUN, "state": "waiting", "reason": "requested",
+            "requested_at": "2026-12-22T12:00:00+00:00", "started_at": null, "ahead": 1},
+        "last": null,
+        "next_automatic_at": null,
+        "can_request_at": null,
+        "scanner_offline": false
+    })
+}
+
+async fn request_scan(f: &Fixture, token: Option<&str>) -> CallToolResult {
+    f.mcp
+        .request_website_scan(
+            Parameters(WebsiteIdInput { website_id: SITE }),
+            Extension(parts(token)),
+        )
+        .await
+}
+
+async fn get_scan(f: &Fixture, token: Option<&str>) -> CallToolResult {
+    f.mcp
+        .get_website_scan(
+            Parameters(WebsiteIdInput { website_id: SITE }),
+            Extension(parts(token)),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn request_website_scan_returns_the_route_body_and_status() {
+    let created = json!({"outcome":"created","available_at":null,"scan":scan_status()});
+    let f = scan_fixture("request_site_scan", created.clone()).await;
+    let result = request_scan(&f, Some("owner-token")).await;
+    assert_eq!(result.is_error, Some(false));
+    assert_eq!(result.structured_content.unwrap(), created);
+    assert_eq!(
+        *f.seen.lock().unwrap(),
+        [(
+            "request_site_scan".to_owned(),
+            json!({"p_website_id": SITE}),
+            "Bearer owner-token".to_owned()
+        )]
+    );
+
+    let available_at = (chrono::Utc::now() + chrono::Duration::minutes(20)).to_rfc3339();
+    let too_soon = json!({"outcome":"too_soon","available_at":available_at,"scan":scan_status()});
+    let f = scan_fixture("request_site_scan", too_soon).await;
+    let result = request_scan(&f, Some("owner-token")).await;
+    assert_eq!(result.is_error, Some(true));
+    let value = result.structured_content.unwrap();
+    assert_eq!(value["status"], 429);
+    assert_eq!(value["outcome"], "too_soon");
+    assert_eq!(value["available_at"], available_at);
+    assert_eq!(value["scan"], scan_status());
+    assert_eq!(
+        value["error"],
+        "This site was scanned less than an hour ago."
+    );
+}
+
+#[tokio::test]
+async fn get_website_scan_returns_the_status_and_needs_a_token() {
+    let f = scan_fixture("site_scan_status", scan_status()).await;
+    let result = get_scan(&f, Some("owner-token")).await;
+    assert_eq!(result.is_error, Some(false));
+    assert_eq!(result.structured_content.unwrap(), scan_status());
+    assert_eq!(
+        *f.seen.lock().unwrap(),
+        [(
+            "site_scan_status".to_owned(),
+            json!({"p_website_id": SITE}),
+            "Bearer owner-token".to_owned()
+        )]
+    );
+    for result in [get_scan(&f, None).await, request_scan(&f, None).await] {
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(result.structured_content.unwrap()["code"], "unauthorized");
+    }
+    assert_eq!(
+        f.hits.load(Ordering::SeqCst),
+        1,
+        "no token, no database call"
+    );
+}
+
+#[tokio::test]
+async fn get_website_scan_of_another_owner_is_an_error_with_404() {
+    // The database answers null for a website the caller does not own.
+    let f = scan_fixture("site_scan_status", Value::Null).await;
+    let result = get_scan(&f, Some("other-owner-token")).await;
+    assert_eq!(result.is_error, Some(true));
+    let value = result.structured_content.unwrap();
+    assert_eq!(value["status"], 404);
+    assert!(value.get("active").is_none() && value.get("scanner_offline").is_none());
+}
+
+#[test]
+fn the_scan_tools_take_a_website_id_and_declare_their_effects() {
+    let tools = website_tool_router(false).list_all();
+    for (name, read_only) in [("request_website_scan", false), ("get_website_scan", true)] {
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .unwrap_or_else(|| panic!("{name} listed"));
+        let annotations = tool.annotations.as_ref().unwrap();
+        assert_eq!(annotations.read_only_hint, Some(read_only), "{name}");
+        assert_eq!(annotations.destructive_hint, Some(false), "{name}");
+        assert_eq!(annotations.idempotent_hint, Some(true), "{name}");
+        assert_eq!(
+            tool.input_schema["required"],
+            json!(["website_id"]),
+            "{name}"
+        );
+        assert_eq!(
+            tool.input_schema["properties"].as_object().unwrap().len(),
+            1,
+            "{name}"
+        );
+        assert_eq!(tool.input_schema["additionalProperties"], false, "{name}");
+    }
+    let description = tools
+        .iter()
+        .find(|tool| tool.name == "get_website_scan")
+        .and_then(|tool| tool.description.as_deref())
+        .unwrap();
+    // Without an active scan, an offline scanner has nothing to continue.
+    for word in [
+        "paused",
+        "must not be requested again",
+        "active is null, scanner_offline does not mean that a scan will continue",
+    ] {
+        assert!(description.contains(word), "{word}: {description}");
     }
 }

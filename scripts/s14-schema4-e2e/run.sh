@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # S14 schema 4, part X: local cross-repo end-to-end (plan schema4.md §5/§6 X, N-M1, N5, N-M3, N-M4, M8, M9).
 #
+# RECORDED RUN: results/ belongs to migrations before 20261223000000. Since that migration HTP accepts a
+# schema 4 report only for a running site scan, and this script seeds website bindings instead, so its
+# deliveries are refused. scripts/s14-wire2-e2e/run.sh is the maintained harness.
+#
 #   scripts/s14-schema4-e2e/run.sh <seosmith-checkout> [--out DIR] [--runs N] [--cap-runs N] [--skip-crawl-bounds]
 #
 # Everything is local: its own scripts/platform/stack.sh stack (stock PostgreSQL 17 + PostgREST behind the

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # S14 schema-4 admission: native PG17 replay + commit check + N-M3 commit timing.
 #
+# RECORDED RUN: belongs to migrations before 20261223000000. Since that migration HTP accepts a schema 4
+# report only from a registered worker and for a running site scan. This script seeds website bindings
+# instead, so its commits are refused. scripts/s14-wire2-e2e/run.sh is the maintained harness.
+#
 #   scripts/s14-schema4-native/run.sh --order prod|lexical <htp-h1-checkout> [--exact-cap-report F --exact-cap-summary F]
 #
 # --order prod    = main positions 1-45, 51-55, 46-50 (the production ledger order), then

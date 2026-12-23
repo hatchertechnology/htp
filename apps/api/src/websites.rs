@@ -431,6 +431,45 @@ impl WebsiteStore {
             .await
             .map_err(|error| {
                 log_ingest_failure("worker-v4", diagnostic_id, started, &error);
+                transport_error(&error)
+            })?;
+        let status = response.status();
+        if status.is_success() {
+            return response
+                .json()
+                .await
+                .map_err(|error| transport_error(&error));
+        }
+        let error = upstream_error(response).await;
+        tracing::warn!(
+            "seosmith worker-v4 diagnostic_id={diagnostic_id} upstream status={} class={error:?} elapsed_ms={}",
+            status.as_u16(),
+            started.elapsed().as_millis()
+        );
+        Err(error)
+    }
+
+    /// One scan queue RPC for the scanner, with the service key.
+    pub(crate) async fn scan_rpc(
+        &self,
+        service_key: &str,
+        name: &str,
+        body: &Value,
+    ) -> Result<Value, CommitV4Error> {
+        let response = self
+            .client
+            .post(format!(
+                "{}/rpc/{name}",
+                self.url.trim_end_matches("/websites")
+            ))
+            .header("apikey", service_key)
+            .bearer_auth(service_key)
+            .timeout(Duration::from_secs(10))
+            .json(body)
+            .send()
+            .await
+            .map_err(|error| {
+                tracing::warn!("seosmith {name} failed: {}", error.without_url());
                 CommitV4Error::Unavailable
             })?;
         let status = response.status();
@@ -440,30 +479,20 @@ impl WebsiteStore {
                 .await
                 .map_err(|_| CommitV4Error::Unavailable);
         }
-        let mut response = response;
-        let mut buffer = Vec::new();
-        while buffer.len() < 16 * 1024 {
-            match response.chunk().await {
-                Ok(Some(chunk)) => buffer.extend_from_slice(&chunk),
-                _ => break,
-            }
-        }
-        let error = commit_v4_error(&buffer);
+        let error = upstream_error(response).await;
         tracing::warn!(
-            "seosmith worker-v4 diagnostic_id={diagnostic_id} upstream status={} class={error:?} elapsed_ms={}",
-            status.as_u16(),
-            started.elapsed().as_millis()
+            "seosmith {name} upstream status={} class={error:?}",
+            status.as_u16()
         );
         Err(error)
     }
 
-    /// Cheap pre-admit credential check: does a binding exist for this token
-    /// digest? Mirrors the lookup `commit_seosmith_audit_v4` does first. A
-    /// disabled binding still counts as present, because H2 returns the receipt
-    /// of an already committed delivery before looking at `enabled`; the RPC
-    /// still decides everything else. The service key reads `seosmith_bindings`
-    /// (revoked from every other role) and goes nowhere else.
-    pub(crate) async fn seosmith_binding_exists(
+    /// Cheap credential check before the scanner's routes do any work: does a
+    /// worker exist for this token digest? A disabled worker still counts,
+    /// because the database decides what it may do (a committed delivery still
+    /// gets its receipt). The service key reads `seosmith_workers` (revoked from
+    /// every other role) and goes nowhere else.
+    pub(crate) async fn seosmith_worker_exists(
         &self,
         service_key: &str,
         token_sha256: &str,
@@ -473,7 +502,7 @@ impl WebsiteStore {
         let response = self
             .client
             .get(format!(
-                "{}/seosmith_bindings",
+                "{}/seosmith_workers",
                 self.url.trim_end_matches("/websites")
             ))
             .timeout(timeout)
@@ -481,21 +510,21 @@ impl WebsiteStore {
             .bearer_auth(service_key)
             .query(&[
                 ("token_sha256", format!("eq.{token_sha256}")),
-                ("select", "website_id".to_owned()),
+                ("select", "id".to_owned()),
                 ("limit", "1".to_owned()),
             ])
             .send()
             .await
             .map_err(|error| {
                 tracing::warn!(
-                    "seosmith worker-v4 token lookup failed: {}",
+                    "seosmith worker token lookup failed: {}",
                     error.without_url()
                 );
                 CommitV4Error::Unavailable
             })?;
         if !response.status().is_success() {
             tracing::warn!(
-                "seosmith worker-v4 token lookup upstream status={}",
+                "seosmith worker token lookup upstream status={}",
                 response.status().as_u16()
             );
             return Err(CommitV4Error::Unavailable);
@@ -851,7 +880,37 @@ pub(crate) enum CommitV4Error {
     EvidenceInvalid(Option<String>),
     /// `invalid_s14_binding` / `invalid_s14_summary`.
     Binding,
+    /// The delivery names no running scan.
+    ScanNotActive,
+    /// The report is not the one the scan asked for.
+    ScanMismatch,
+    /// The call reached the database and ran out of time there.
+    Timeout,
     Unavailable,
+}
+
+/// Classifies a service-key RPC that got no answer, or only part of one. The
+/// token lookup of the same request was just answered, so a timeout means that
+/// the time went into this call, not into an outage.
+fn transport_error(error: &reqwest::Error) -> CommitV4Error {
+    if error.is_timeout() && !error.is_connect() {
+        CommitV4Error::Timeout
+    } else {
+        CommitV4Error::Unavailable
+    }
+}
+
+/// Classifies a failed service-key RPC from at most 16 KiB of its body.
+async fn upstream_error(mut response: reqwest::Response) -> CommitV4Error {
+    let mut buffer = Vec::new();
+    while buffer.len() < 16 * 1024 {
+        match response.chunk().await {
+            Ok(Some(chunk)) => buffer.extend_from_slice(&chunk),
+            Err(error) if error.is_timeout() => return transport_error(&error),
+            _ => break,
+        }
+    }
+    commit_v4_error(&buffer)
 }
 
 fn commit_v4_error(body: &[u8]) -> CommitV4Error {
@@ -864,6 +923,8 @@ fn commit_v4_error(body: &[u8]) -> CommitV4Error {
         Some("invalid_worker") => CommitV4Error::InvalidWorker,
         Some("delivery_conflict") => CommitV4Error::DeliveryConflict,
         Some("validator_disabled") => CommitV4Error::ValidatorDisabled,
+        Some("scan_not_active") => CommitV4Error::ScanNotActive,
+        Some("scan_mismatch") => CommitV4Error::ScanMismatch,
         Some("invalid_s14_binding" | "invalid_s14_summary") => CommitV4Error::Binding,
         Some("evidence_invalid") => CommitV4Error::EvidenceInvalid(
             value
@@ -876,6 +937,8 @@ fn commit_v4_error(body: &[u8]) -> CommitV4Error {
                 })
                 .map(str::to_owned),
         ),
+        // Postgres's own text; the SQLSTATE (57014) also covers a cancel by hand.
+        Some("canceling statement due to statement timeout") => CommitV4Error::Timeout,
         _ => CommitV4Error::Unavailable,
     }
 }

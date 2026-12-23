@@ -52,6 +52,14 @@ if __name__ == '__main__':
         if len(sys.argv) > 3 and sys.argv[3] == 'https://fixture.example/' and not env.get('SEOSMITH_LOCAL_FIXTURES'):
             raise SystemExit('fixture crawl requires network-free FixtureTransport')
         api(env.get('HTP_INGEST_URL', ''))
+    elif sys.argv[1] == 'scans':
+        env = listener(sys.argv[2], 'seosmith')
+        if not env.get('SEOSMITH_LOCAL_FIXTURES'):
+            raise SystemExit('scan queue checks require network-free FixtureTransport')
+        scans = check(env.get('HTP_SCANS_URL', ''))
+        if scans.port != 3967 or scans.path != '/integrations/seosmith/scans':
+            raise SystemExit('the scan queue must be the dedicated local test API')
+        api(env.get('HTP_INGEST_URL', ''))
     elif sys.argv[1] == 'probe':
         api(sys.argv[2])
     else:

@@ -12,7 +12,9 @@ python3 "$here/preflight.py" crawl "$seo" "$url"
 case "$url" in https://www.kerryhatcher.com/|https://fixture.example/) ;; *) echo 'seed not permitted' >&2; exit 2 ;; esac
 case "$resources" in 128|250|400|3000) ;; *) echo 'invalid candidate bound' >&2; exit 2 ;; esac
 mkdir -p "$out"
-id=$(cat /proc/sys/kernel/random/uuid)
+# HTP takes the report only while a scan with this id is running (run.sh: scan_row).
+id=${REQUEST_ID:?the id of the running scan}
+[[ "$id" =~ ^[0-9a-f-]{36}$ ]] || { echo 'invalid scan id' >&2; exit 2; }
 payload=$(jq -nc --arg id "$id" --arg website "$WEBSITE_ID" --arg url "$url" --argjson resources "$resources" '{request_id:$id,website_id:$website,binding_generation:1,url:$url,max_pages:100,max_resources:$resources,check_external_links:false,delay_ms:1000,max_duration_seconds:7200}')
 curl --disable --noproxy '*' --max-redirs 0 -fsS "$seo/v1/runs" -H "authorization: Bearer $SEOSMITH_API_TOKEN" -H 'content-type: application/json' -d "$payload" > "$out/submit.json"
 printf '%s\n' "$id" > "$out/request-id"
