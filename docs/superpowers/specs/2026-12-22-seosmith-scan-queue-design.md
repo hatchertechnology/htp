@@ -301,6 +301,9 @@ not part of this work.
 **To stop:** disable the worker's row. It gets no work and a running scan is
 told to stop. **To go back:** unset `HTP_SCANS_URL`, and set
 `SEOSMITH_POLICY_WIRE_V2` to false once no scan is active. Saved reports stay.
+This only ends the queue's scans. It does not bring back direct delivery, because
+HTP still refuses a report without a running scan; that needs a new migration
+that restores the previous `commit_seosmith_audit_v4`.
 
 Merging, the production migration and each deployment need the owner's
 approval.
