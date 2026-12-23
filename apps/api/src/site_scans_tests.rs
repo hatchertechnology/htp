@@ -284,7 +284,33 @@ async fn malformed_code_is_400_without_an_upstream_call() {
     }
     let huge = worker(&url, &format!("{SCAN}/fail")).body(" ".repeat(4096));
     assert_eq!(send(huge).await.0, 413);
-    assert_eq!(upstream.lookup_count(), 0);
+    assert_eq!(upstream.calls().len(), 0);
+}
+
+/// A body the route would refuse says nothing to a caller it does not know.
+#[tokio::test]
+async fn fail_checks_the_gate_and_the_credential_before_the_body() {
+    let upstream = Upstream::replying(json!({"ok": true}));
+    *upstream.worker.lock().unwrap() = (200, json!([]));
+    let closed = scanner(&upstream, None).await;
+    let open = scanner(&upstream, Some(SERVICE_KEY)).await;
+    for body in ["not json".to_owned(), " ".repeat(4096)] {
+        let fail = |url: &str| {
+            reqwest::Client::new()
+                .post(format!("{url}/integrations/seosmith/scans/{SCAN}/fail"))
+                .body(body.clone())
+        };
+        let (status, _, answer) = send(fail(&closed).bearer_auth(WORKER)).await;
+        assert_eq!(status, 503);
+        assert_eq!(
+            parsed(&answer),
+            json!({"error": "policy_receiver_unavailable"})
+        );
+        assert_eq!(send(fail(&open)).await.0, 401);
+        let (status, _, answer) = send(fail(&open).bearer_auth(WORKER)).await;
+        assert_eq!(status, 403);
+        assert_eq!(parsed(&answer), json!({"error": "invalid_worker"}));
+    }
     assert_eq!(upstream.calls().len(), 0);
 }
 

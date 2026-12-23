@@ -32,8 +32,9 @@ become links.
 
 A signed-in owner requests a scan with `POST /websites/{id}/scans`, and HTP also
 queues every site again 48 hours after its last scan ended, or 6 hours after a
-failed one. A scan fails with `site_unreachable` when no page answers with a 2xx
-status, which includes a site that only redirects. One scan runs at a time,
+failed one. A scan fails with `site_unreachable` when its report's outcome is
+`failed` (for example, `robots.txt` was unavailable), or when no page answers with
+a 2xx status, which includes a site that only redirects. One scan runs at a time,
 across all sites. One SEOsmith worker, with one credential, takes its work
 from that queue: it claims the next scan
 (`POST /integrations/seosmith/scans/claim`), says it is still working
@@ -60,7 +61,25 @@ mount/SOPS. Do not place the data API service credential on a crawler. The row
 names no website: the scan does. The worker routes need
 `HTP_S14_ADMISSION=true` and the data API service key on the API. Setting
 `enabled` to false stops the worker: it gets no work and a running scan is told
-to stop. To rotate the credential, replace `token_sha256`. See the
+to stop.
+
+To rotate the credential, change both sides, in this order. HTP accepts both
+credentials in between, so a running scan goes on:
+
+1. Add a second row with the hash of the new token (the `insert` above).
+2. Put the new token in the worker's secret and restart the worker, which reads it
+   only at start.
+3. When the new row's `last_seen_at` moves, delete the old row.
+
+A hash replaced in place locks the worker out, with 403, until it has the new
+token.
+
+Unsetting `HTP_SCANS_URL` in the worker only ends its work for the queue. It does
+not bring back direct delivery, where a report needs no scan: HTP still refuses a
+report without a running scan. That needs a new migration that restores the
+previous `commit_seosmith_audit_v4`
+(`20261211000000_s14_schema4_admission.sql`), which reads one
+`seosmith_bindings` row per website. See the
 [design](superpowers/specs/2026-12-22-seosmith-scan-queue-design.md) for states,
 retries and limits.
 
@@ -98,8 +117,8 @@ User-authenticated routes:
   `outcome: active`, or 429 `outcome: too_soon` with `available_at` within an hour
   of the last successful scan.
 - `GET /websites/{id}/scans`: the active and last scan, `next_automatic_at`,
-  `can_request_at` and `scanner_offline`. A `paused` scan or an offline scanner
-  means the scan continues by itself.
+  `can_request_at` and `scanner_offline`. An active scan that is
+  `paused`, or waits for an offline scanner, continues by itself.
 
 Agents use `request_website_scan` and `get_website_scan` over the same routes
 (contract profile [1.5.0](plugin-contract/v1.5/README.md)).

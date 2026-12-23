@@ -234,17 +234,17 @@ fi
 # HTP runs one scan at a time, so these four share one worker and run in line order: the three
 # requested sites, then the one nobody asked for. The requests are made before the worker starts,
 # or it would scan every never-scanned site by itself; and with work waiting it never sits idle.
-scan_api() { # scan_api GET|POST <website id> <file> -> HTTP status in $scan_code
+scan_api() { # scan_api GET|POST <website id> <file> [seconds] -> HTTP status in $scan_code
   rm -f "$3" # a failed request must not leave an earlier answer to be judged
-  scan_code=$(curl --disable --noproxy '*' -s -o "$3" -w '%{http_code}' -X "$1" "$API/websites/$2/scans" -H "authorization: Bearer $owner_token")
+  scan_code=$(curl --disable --noproxy '*' -s --max-time "${4:-10}" -o "$3" -w '%{http_code}' -X "$1" "$API/websites/$2/scans" -H "authorization: Bearer $owner_token")
 }
 await_scan() { # await_scan <website id> <file> <until $SECONDS> <jq condition on the status>
-  while :; do
-    scan_api GET "$1" "$2"
+  while (( SECONDS < $3 )); do
+    scan_api GET "$1" "$2" $(($3 - SECONDS))
     [[ "$scan_code" == 200 ]] && jq -e "$4" "$2" >/dev/null 2>&1 && return 0
-    (( SECONDS < $3 )) || return 1
     sleep 0.5
   done
+  return 1
 }
 worker_job() { python3 "$here/worker_job.py" "$work/queue.sqlite" "$1"; } # the worker's own record of a scan
 job_is() { [[ -n "$1" ]] && jq -e "$2" <<<"$1" >/dev/null; } # job_is <record> <jq condition>; no record is a no (jq 1.6 exits 0 on empty input)
@@ -266,7 +266,7 @@ queue_request() {
   if ! await_scan "$FIXTURE_WEBSITE_ID" "$file" $((t0 + 90)) ".last.id==\"$id\""; then
     rec FAIL queue-request "not finished 90 s after the request: $(last_scan "$file")"; return; fi
   local took=$((SECONDS - t0)) history
-  history=$(curl --disable --noproxy '*' -s "$API/websites/$FIXTURE_WEBSITE_ID/seo/audits?limit=100" -H "authorization: Bearer $owner_token" \
+  history=$(curl --disable --noproxy '*' -s --max-time 10 "$API/websites/$FIXTURE_WEBSITE_ID/seo/audits?limit=100" -H "authorization: Bearer $owner_token" \
     | jq --arg id "$id" '[.items[]? | select(.delivery_id==$id)] | length')
   if jq -e '.last.state=="done" and .last.report_saved' "$file" >/dev/null && [[ "$history" == 1 ]]; then
     rec PASS queue-request "202, done with its report saved after $took s, in the audit history"

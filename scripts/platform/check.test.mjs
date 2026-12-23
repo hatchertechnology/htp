@@ -218,18 +218,21 @@ test('rum: site lookup is service-only', async () => {
 test('site scans: simultaneous claims hand out one scan', async () => {
   const workerToken = 'w'.repeat(64)
   psql(`insert into public.seosmith_workers (name, token_sha256) values ('check', encode(sha256(convert_to('${workerToken}', 'UTF8')), 'hex'))`)
+  let scan // the only one this test makes: while it is active, a claim adds none
   try {
     const site = psql(`select id from public.websites where fqdn = 'mine.example.com'`)
     const requested = await call('/rpc/request_site_scan', person(OWNER_SUBJECT), { method: 'POST', body: JSON.stringify({ p_website_id: site }) })
     assert.equal(requested.body?.outcome, 'created', JSON.stringify(requested))
+    scan = requested.body.scan.active.id
     const claims = await Promise.all(Array.from({ length: 8 }, () => call('/rpc/claim_site_scan', service(), { method: 'POST', body: JSON.stringify({ p_token: workerToken }) })))
     for (const claimed of claims) assert.equal(claimed.status, 200, JSON.stringify(claimed.body))
     const handedOut = claims.filter(claimed => claimed.body !== null)
     assert.equal(handedOut.length, 1, JSON.stringify(claims))
-    assert.equal(handedOut[0].body.request_id, requested.body.scan.active.id)
+    assert.equal(handedOut[0].body.request_id, scan)
     assert.equal(psql(`select count(*) from public.site_scans where state = 'running'`), '1')
   } finally {
-    psql(`delete from public.site_scans; delete from public.seosmith_workers where name = 'check'`)
+    if (scan) psql(`delete from public.site_scans where id = '${scan}'`)
+    psql(`delete from public.seosmith_workers where name = 'check'`)
   }
 })
 test('site scans: a migration that fails part way leaves nothing behind', () => {

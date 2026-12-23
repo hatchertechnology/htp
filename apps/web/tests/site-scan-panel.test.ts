@@ -205,6 +205,26 @@ it('gives up on a request that never answers and asks again', async () => {
   await vi.advanceTimersByTimeAsync(15_000)
   expect(gets()).toHaveLength(3)
 })
+it('gives up in time on a request that is stuck before it is sent', async () => {
+  // Like a stalled token renewal, which knows nothing of the abort signal.
+  const stuck = () => new Promise(() => {})
+  answer = () => scanning
+  await mount()
+  answer = stuck
+  await vi.advanceTimersByTimeAsync(15_000)
+  answer = () => scanning
+  await vi.advanceTimersByTimeAsync(30_000 + 15_000)
+  expect(gets()).toHaveLength(3)
+
+  answer = (_url, method) => method === 'POST' ? stuck() : idle
+  const panel = await mount()
+  await panel.click()
+  expect(panel.text()).toContain('Requesting…')
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(panel.text()).not.toContain('Requesting…')
+  expect(panel.text()).toContain('The scan request did not answer. Try again.')
+  expect(panel.disabled()).toBe(false)
+})
 it('stops polling on unmount and on signing out', async () => {
   answer = () => scanning
   const first = await mount()
@@ -420,6 +440,38 @@ it('Refresh audits reads the scan status again, and brings back a hidden panel',
   state = () => scanning
   await section.click(/Refresh audits/)
   expect(section.text()).toContain('Scanning now.')
+})
+const offline = () => Promise.reject(new Error('offline'))
+it('a later status that shows the active scan clears an older request error', async () => {
+  let state: () => unknown = () => idle
+  const section = await dashboard(() => state())
+  state = offline
+  await section.click()
+  expect(section.text()).toContain('offline')
+  state = () => idle
+  await section.click(/Refresh audits/)
+  expect(section.text()).toContain('offline')
+  state = () => scanning
+  await section.click(/Refresh audits/)
+  expect(section.text()).toContain('Scanning now.')
+  expect(section.text()).not.toContain('offline')
+})
+it('a 429 text stays after Refresh audits until HTP says its time has passed', async () => {
+  const refusal = { outcome: 'too_soon', available_at: done.can_request_at, scan: done, error: 'This site was scanned less than an hour ago.' }
+  let state: () => unknown = () => ({ ...done, can_request_at: null })
+  const section = await dashboard(() => state())
+  state = () => Promise.reject(Object.assign(new Error('429'), { statusCode: 429, data: refusal }))
+  await section.click()
+  for (const early of [done, { ...scanning, can_request_at: done.can_request_at }, done]) {
+    state = () => early
+    await section.click(/Refresh audits/)
+    expect(section.text()).toContain('less than an hour ago')
+  }
+  // The browser's clock is behind HTP's: its own timer has not run yet.
+  state = () => ({ ...done, can_request_at: null })
+  await section.click(/Refresh audits/)
+  expect(section.text()).not.toContain('less than an hour ago')
+  expect(section.disabled()).toBe(false)
 })
 it('a status read still in flight cannot overwrite the answer to Scan now', async () => {
   let release!: (value: unknown) => void

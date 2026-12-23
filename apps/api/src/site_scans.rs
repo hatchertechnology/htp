@@ -11,7 +11,7 @@ use crate::{
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, FromRequest, Path, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -117,9 +117,19 @@ async fn call(
     scanner: &Scanner,
     headers: &HeaderMap,
     name: &str,
+    args: Value,
+) -> Result<Value, Response> {
+    let credential = scanner.auth.check(headers, TOKEN_CHECK_TIMEOUT).await?;
+    rpc(scanner, credential, name, args).await
+}
+
+/// One RPC with `args` and the worker token, for a credential already checked.
+async fn rpc(
+    scanner: &Scanner,
+    (service_key, token): (&str, String),
+    name: &str,
     mut args: Value,
 ) -> Result<Value, Response> {
-    let (service_key, token) = scanner.auth.check(headers, TOKEN_CHECK_TIMEOUT).await?;
     args["p_token"] = Value::String(token);
     scanner
         .store
@@ -173,12 +183,19 @@ fn failure_code(body: &[u8]) -> Option<String> {
 async fn fail(
     State(scanner): State<Scanner>,
     Path(id): Path<Uuid>,
-    headers: HeaderMap,
-    body: Bytes,
+    request: Request,
 ) -> Result<Response, Response> {
+    // The credential first: the body of an unknown caller is not read.
+    let credential = scanner
+        .auth
+        .check(request.headers(), TOKEN_CHECK_TIMEOUT)
+        .await?;
+    let body = Bytes::from_request(request, &())
+        .await
+        .map_err(IntoResponse::into_response)?;
     let code = failure_code(&body).ok_or_else(|| error(StatusCode::BAD_REQUEST, "invalid_code"))?;
     let args = json!({"p_id": id, "p_code": code});
-    let result = call(&scanner, &headers, "fail_site_scan", args).await?;
+    let result = rpc(&scanner, credential, "fail_site_scan", args).await?;
     if result["ok"] != true {
         return Err(unavailable());
     }

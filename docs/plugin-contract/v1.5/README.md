@@ -34,13 +34,16 @@ one across all sites. `last` is `null` or
 `{id,state,finished_at,error,report_saved}` with `state` `done` or `failed`.
 `error` is `null` or one of the fixed words in `failureCodes`; no page content or
 address appears in scan status. When `report_saved` is true, `id` is the
-`delivery_id` of `website_audit_detail`. `site_unreachable` means no page
-answered with a 2xx status, which includes a site that only redirects.
+`delivery_id` of `website_audit_detail`. `site_unreachable` means that the
+report's outcome is `failed` (for example, `robots.txt` was unavailable), or that
+no page answered with a 2xx status, which includes a site that only redirects.
 `report_upload_timeout` means HTP was reached but took too long over the report
 five times; as after the size codes, the next scan uses half the limits.
 
-**`paused` and `scanner_offline` mean the scan continues by itself and must not be
-requested again.** Neither is a failure.
+**While `active` is not `null`, `paused` and `scanner_offline` mean that scan
+continues by itself when the scanner is back and must not be requested again.**
+Neither is a failure. When `active` is `null`, there is no scan to continue:
+`scanner_offline` then says only that no scanner is at work.
 
 The request tool only queues. The scanner starts the crawl later, one scan at a
 time across all sites; no call starts a provider collection.

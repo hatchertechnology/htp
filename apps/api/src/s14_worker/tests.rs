@@ -612,6 +612,40 @@ async fn a_commit_without_an_answer_in_time_is_too_slow_and_no_connection_is_not
     }
 }
 
+/// The answer can also stop half way, whatever its status.
+#[tokio::test]
+async fn a_commit_answer_that_stops_half_way_is_too_slow() {
+    let mut failures = Vec::new();
+    for status in ["200 OK", "500 Internal Server Error"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let half = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{{\"accepted\""
+        );
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            // An answer before the request would be a broken connection.
+            socket.read_u8().await.unwrap();
+            socket.write_all(half.as_bytes()).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let commit = CommitV4 {
+            p_token: "t",
+            p_delivery_id: Uuid::nil(),
+            p_sha256: "s",
+            p_report_json: "{}",
+            p_summary_text: "{}",
+            p_validator_revision: "v",
+        };
+        let result = WebsiteStore::new(&url, "publishable")
+            .commit_seosmith_v4(SERVICE_KEY, &commit, Duration::from_millis(500))
+            .await;
+        failures.push(result.unwrap_err());
+    }
+    assert_eq!(failures, [CommitV4Error::Timeout, CommitV4Error::Timeout]);
+}
+
 #[tokio::test]
 async fn scan_not_active_is_409_and_scan_mismatch_is_422() {
     let (status, body) = database_says(500, "scan_not_active", "55000").await;

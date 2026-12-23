@@ -642,7 +642,12 @@ fn the_scan_tools_take_a_website_id_and_declare_their_effects() {
         .find(|tool| tool.name == "get_website_scan")
         .and_then(|tool| tool.description.as_deref())
         .unwrap();
-    for word in ["paused", "scanner_offline", "must not be requested again"] {
+    // Without an active scan, an offline scanner has nothing to continue.
+    for word in [
+        "paused",
+        "must not be requested again",
+        "active is null, scanner_offline does not mean that a scan will continue",
+    ] {
         assert!(description.contains(word), "{word}: {description}");
     }
 }

@@ -431,20 +431,14 @@ impl WebsiteStore {
             .await
             .map_err(|error| {
                 log_ingest_failure("worker-v4", diagnostic_id, started, &error);
-                // The token lookup of this same request was just answered, so
-                // the time went into this commit, not into an outage.
-                if error.is_timeout() && !error.is_connect() {
-                    CommitV4Error::Timeout
-                } else {
-                    CommitV4Error::Unavailable
-                }
+                transport_error(&error)
             })?;
         let status = response.status();
         if status.is_success() {
             return response
                 .json()
                 .await
-                .map_err(|_| CommitV4Error::Unavailable);
+                .map_err(|error| transport_error(&error));
         }
         let error = upstream_error(response).await;
         tracing::warn!(
@@ -895,12 +889,24 @@ pub(crate) enum CommitV4Error {
     Unavailable,
 }
 
+/// Classifies a service-key RPC that got no answer, or only part of one. The
+/// token lookup of the same request was just answered, so a timeout means that
+/// the time went into this call, not into an outage.
+fn transport_error(error: &reqwest::Error) -> CommitV4Error {
+    if error.is_timeout() && !error.is_connect() {
+        CommitV4Error::Timeout
+    } else {
+        CommitV4Error::Unavailable
+    }
+}
+
 /// Classifies a failed service-key RPC from at most 16 KiB of its body.
 async fn upstream_error(mut response: reqwest::Response) -> CommitV4Error {
     let mut buffer = Vec::new();
     while buffer.len() < 16 * 1024 {
         match response.chunk().await {
             Ok(Some(chunk)) => buffer.extend_from_slice(&chunk),
+            Err(error) if error.is_timeout() => return transport_error(&error),
             _ => break,
         }
     }
