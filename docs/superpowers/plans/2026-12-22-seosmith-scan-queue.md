@@ -512,16 +512,36 @@ Expected: exit 0, no FAIL or SKIP lines
 
 Every step marked **OK** waits for the owner's approval at that moment. Site-specific commands, names and addresses stay in the private manifests and runbook.
 
-- [ ] **Step 1 (OK): Push and open PRs** in `htp`, `seosmith` and `htp-claude`. Merge `htp` when CI is green.
-- [ ] **Step 2 (OK): HTP.** Take a database backup, apply the migration, run `notify pgrst, 'reload schema'`, deploy the API. Check: an owner's `GET /websites/{id}/scans` is 200; a worker route without a credential is refused; no worker row exists yet, so nothing runs.
-- [ ] **Step 3 (OK): Register the worker.** Compute the SHA-256 of the existing credential on Thor without printing the credential, and insert one enabled row. Check: a claim cannot happen yet, because the worker does not ask.
-- [ ] **Step 4 (OK): Seosmith.** Follow `deploy/thor/README.md`: confirm the queue is empty, back up its state, build and import the image, pin its digest, sync the reviewed revision with `HTP_SCANS_URL` unset. Check `/health/ready`. Then enable the wire-2 validator row in HTP and set `SEOSMITH_POLICY_WIRE_V2` to `"true"`, updating `wire2_flag_is_stated_once_and_false_until_the_rollout` in `tests/deploy_thor.rs` to expect it.
-- [ ] **Step 5 (OK): Dashboard and plugin.** Deploy the static dashboard, release the plugin skill, and request a scan of `www.kerryhatcher.com`. Check: it shows "Waiting. The scanner is offline. The scan will start by itself."
-- [ ] **Step 6 (OK): Turn it on.** Set `HTP_SCANS_URL` and sync. Then check live, in order:
+These are the merges and later commits. Each one needs its own approval:
+
+| Repository | What | Step |
+|---|---|---|
+| `htp` | merge of the feature branch | 1 |
+| `seosmith` | merge of the feature branch | 4 |
+| `seosmith` | commit: digest of the new image | 4 |
+| `seosmith` | commit: wire-2 flag to `"true"`, with its test | 4 |
+| `htp-claude` | merge of the feature branch | 5 |
+| `seosmith` | commit: `HTP_SCANS_URL` | 6 |
+
+- [ ] **Step 1 (OK): Push and open PRs** in `htp`, `seosmith` and `htp-claude`. Merge `htp` when CI is green. The other two are merged in their own steps.
+- [ ] **Step 2 (OK): HTP.** Take a database backup. Apply the migration as the private deployment README describes. Run `notify pgrst, 'reload schema'` before the tool pod is removed. Deploy the API. Check:
+  1. An owner's `GET /websites/{id}/scans` is 200.
+  2. A worker route without a credential is refused.
+  3. A worker route with a made-up credential of 32 characters answers 403. If it answers 503 `policy_receiver_unavailable`, the gate (`HTP_S14_ADMISSION`) or the service key is missing on the API.
+  4. No worker row exists yet, so nothing runs.
+- [ ] **Step 3 (OK): Register the worker.** First confirm that the scanner's queue is empty, unsent reports included. Until now HTP refuses its old reports with 403 and they are retried; once the worker is registered they get 409 and are dropped. Then compute the SHA-256 of the existing credential on Thor without printing the credential, and insert one enabled row. Check: a claim cannot happen yet, because the worker does not ask.
+- [ ] **Step 4 (OK, each merge and commit): Seosmith.** Merge the branch. Follow `deploy/thor/README.md`: confirm the queue is empty, back up its state, build and import the image, commit its digest, sync the reviewed revision with `HTP_SCANS_URL` unset. Check `/health/ready`. Then enable the wire-2 validator row in HTP. In a second commit set `SEOSMITH_POLICY_WIRE_V2` to `"true"` and update `wire2_flag_is_stated_once_and_false_until_the_rollout` in `tests/deploy_thor.rs` to expect it; sync it.
+- [ ] **Step 5 (OK, each): Dashboard and plugin.** Deploy the static dashboard. Merge `htp-claude` and release the plugin. Request a scan of `www.kerryhatcher.com`. Check: it shows "Waiting. The scanner is offline. The scan will start by itself."
+- [ ] **Before Step 6: Measure the margins.** HTP has 8 seconds to receive a report, 15 to check it and 28 for the whole request; the scanner gives up at 30.
+  1. The upload speed from the scanner to HTP. A report near the size limit is up to 9.4 MB on the wire, so it needs about 1.2 MB/s.
+  2. The time HTP needs to check and to save a report near the size limit, on a database like production.
+
+  If a margin is thin, raise the body deadline in the API (the whole request must stay under the scanner's 30 seconds) or lower the default limits. The released migration is not edited: new default limits need a new migration that replaces `site_scan_limits`.
+- [ ] **Step 6 (OK): Turn it on.** Commit `HTP_SCANS_URL` and sync. If the pilot report is not accepted within a few minutes after its crawl ends, disable the worker row and find out why. Then check live, in order:
   1. The pilot scan runs first and its report opens in the dashboard.
   2. A second site waits for it.
   3. Stop the worker during a scan: within about 5 minutes it shows "Paused". Start it: the scan finishes.
   4. An automatic scan runs with no request.
-- [ ] **Step 7: Follow up the next day.** All 13 sites have a finished scan. List any `failed` scans with their codes, and check database size and API memory.
+- [ ] **Step 7: Follow up the next day.** All 13 sites have a finished scan. List any `failed` scans with their codes, and check database size, API memory and the free space on the scanner's volume.
 
 **To stop:** set `enabled=false` on the worker row. **To go back:** unset `HTP_SCANS_URL`; when no scan is active, set `SEOSMITH_POLICY_WIRE_V2` to `"false"`.
