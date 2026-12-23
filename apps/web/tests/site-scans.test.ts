@@ -24,7 +24,7 @@ describe('scanMessage', () => {
     expect(scanMessage(active('scanning', { started_at: null }), now)).toBe('Scanning now.')
   })
   it.each([
-    ...['report_byte_limit', 'policy_manifest_limit', 'evidence_extension_limit', 'policy_extension_limit', 'htp_report_limit']
+    ...['report_byte_limit', 'policy_manifest_limit', 'evidence_extension_limit', 'policy_extension_limit', 'htp_report_limit', 'report_upload_timeout']
       .map(code => [code, 'the site has too many pages for one report. It will be tried again with fewer pages.']),
     ['site_unreachable', 'the site could not be read. It may be down, redirect to another address or block scanners.'],
     ['site_changed', 'the site’s address changed during the scan.'],

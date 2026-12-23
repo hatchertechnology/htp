@@ -97,6 +97,7 @@
     "evidence_extension_limit",
     "policy_extension_limit",
     "htp_report_limit",
+    "report_upload_timeout",
     "crawl_internal_error",
     "population_mismatch",
     "generation_invariant",

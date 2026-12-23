@@ -14,6 +14,11 @@
 //! (so the commit always keeps at least that), commit the remainder. Unused time
 //! carries forward, so the usual request keeps the full 15 s receiver deadline.
 //!
+//! Three 503 answers mean "HTP was reached, but this report took too long":
+//! `body_timeout`, `validation_timeout` and `commit_timeout`. The worker gives a
+//! scan's report up after a few of them, so they are never used for an outage;
+//! `unavailable`, `validation_unavailable` and `busy` say nothing about the report.
+//!
 //! Intake: a route-local permit (one) is taken with `try_acquire` before the
 //! body is read, so at most one envelope is buffered at a time on the 256 MB
 //! VM; a busy route answers 503 `busy` at once. The worker token is checked
@@ -107,13 +112,20 @@ fn router_with(state: State14) -> Router {
         .with_state(Arc::new(state))
 }
 
+fn validation_timeout() -> Response {
+    error(StatusCode::SERVICE_UNAVAILABLE, "validation_timeout")
+}
+
+fn validation_unavailable() -> Response {
+    error(StatusCode::SERVICE_UNAVAILABLE, "validation_unavailable")
+}
+
 fn admission_response(failure: AdmissionError) -> Response {
     match failure.error {
         InspectionError::ByteLimit => error(StatusCode::PAYLOAD_TOO_LARGE, "report_limit"),
-        // Load or a stub path, never a verdict on the report: retryable.
-        InspectionError::Deadline | InspectionError::SemanticValidationNotImplemented => {
-            error(StatusCode::SERVICE_UNAVAILABLE, "validation_unavailable")
-        }
+        // Never a verdict on the report's content: retryable.
+        InspectionError::Deadline => validation_timeout(),
+        InspectionError::SemanticValidationNotImplemented => validation_unavailable(),
         other => reply(
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({
@@ -147,6 +159,7 @@ fn commit_response(failure: CommitV4Error) -> Response {
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({"error": "semantic_mismatch", "stage": "scan"}),
         ),
+        CommitV4Error::Timeout => error(StatusCode::SERVICE_UNAVAILABLE, "commit_timeout"),
         CommitV4Error::Unavailable => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
 }
@@ -284,8 +297,10 @@ async fn handle(State(state): State<Arc<State14>>, request: Request) -> Response
         let result = validate(report.as_bytes(), deadline);
         (report, result)
     });
-    let Ok(Ok((report, admitted))) = tokio::time::timeout(outer, work).await else {
-        return error(StatusCode::SERVICE_UNAVAILABLE, "validation_unavailable");
+    let (report, admitted) = match tokio::time::timeout(outer, work).await {
+        Ok(Ok(done)) => done,
+        Ok(Err(_)) => return validation_unavailable(),
+        Err(_) => return validation_timeout(),
     };
     let admitted = match admitted {
         Ok(admitted) => admitted,

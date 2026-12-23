@@ -12,7 +12,7 @@ import { hash, v2 } from './s14-report.mjs'
 const owner = '00000000-0000-0000-0000-000000000001', other = '00000000-0000-0000-0000-000000000002'
 const A = '00000000-0000-0000-0000-00000000000a', B = '00000000-0000-0000-0000-00000000000b', C = '00000000-0000-0000-0000-00000000000c'
 const TOKEN = 'x'.repeat(64)
-const SIZE_CODES = ['report_byte_limit', 'policy_manifest_limit', 'evidence_extension_limit', 'policy_extension_limit', 'htp_report_limit']
+const SIZE_CODES = ['report_byte_limit', 'policy_manifest_limit', 'evidence_extension_limit', 'policy_extension_limit', 'htp_report_limit', 'report_upload_timeout']
 const migrations = new URL('../migrations/', import.meta.url)
 const files = (await readdir(migrations)).filter(f => f.endsWith('.sql')).sort()
 const read = path => readFile(new URL(path, import.meta.url), 'utf8')
@@ -250,7 +250,14 @@ test('each size failure halves both limits; they stay low; floors 50 and 100', s
   seen.push(await next('crawl_internal_error'))
   seen.push(await next(null, 'done'))
   seen.push(await next('store_error'))
-  assert.deepEqual(seen, [[300, 1000], [150, 500], [75, 250], [50, 125], [50, 100], [50, 100], [50, 100], [50, 100]])
+  assert.deepEqual(seen, [[300, 1000], [150, 500], [75, 250], [50, 125], [50, 100], [50, 100], [50, 100], [50, 100], [50, 100]])
+
+  // Each code halves by itself, not only while the limits are above the floors.
+  for (const code of SIZE_CODES) {
+    await admin(db, 'delete from public.site_scans')
+    await next(code)
+    assert.deepEqual(await next('store_error'), [150, 500], code)
+  }
 
   // One halving is kept by a success; another site is not affected.
   await request(db, B)
@@ -262,6 +269,25 @@ test('each size failure halves both limits; they stay low; floors 50 and 100', s
   await request(db, B)
   const kept = await claim(db)
   assert.deepEqual([b.max_pages, lowered.max_pages, kept.max_pages, kept.max_resources], [300, 150, 150, 500])
+}))
+
+test('a lower default reaches sites already scanned, per field', scenario(async db => {
+  // [limits and outcome of the last scan, limits of the next one]; the defaults are 300 and 1000.
+  for (const [pages, resources, error, next] of [
+    [600, 400, null, [300, 400]],
+    [200, 3000, null, [200, 1000]],
+    [600, 3000, 'store_error', [300, 1000]],
+    // Half of what was too big, but never more than the default.
+    [500, 1200, 'htp_report_limit', [250, 600]],
+    [900, 1200, 'htp_report_limit', [300, 600]],
+  ]) {
+    await admin(db, 'delete from public.site_scans')
+    const id = await history(db, A, { state: error ? 'failed' : 'done', error, ago: '2 hours' })
+    await admin(db, 'update public.site_scans set limits=$2 where id=$1', [id, { max_pages: pages, max_resources: resources }])
+    await request(db, A)
+    const claimed = await claim(db)
+    assert.deepEqual([claimed.max_pages, claimed.max_resources], next, `${pages}/${resources} ${error}`)
+  }
 }))
 
 test('report: running true; ended, unknown and deleted scans false', scenario(async db => {

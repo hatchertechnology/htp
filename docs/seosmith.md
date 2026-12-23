@@ -41,6 +41,12 @@ from that queue: it claims the next scan
 to `POST /integrations/seosmith/policy-audits`. HTP accepts a schema 4
 report only for the running scan it names.
 
+When HTP was reached but the report took too long, the answer is 503 with
+`body_timeout`, `validation_timeout` or `commit_timeout`. The worker's fifth such
+answer for one scan ends it with `report_upload_timeout`, and the site's next scan
+uses half the pages and files. Every other 503 is an outage and is retried for
+about 24 hours.
+
 Register the worker once, through the privileged database management path, as one
 row in `seosmith_workers`:
 

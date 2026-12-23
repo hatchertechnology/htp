@@ -36,6 +36,8 @@ one across all sites. `last` is `null` or
 address appears in scan status. When `report_saved` is true, `id` is the
 `delivery_id` of `website_audit_detail`. `site_unreachable` means no page
 answered with a 2xx status, which includes a site that only redirects.
+`report_upload_timeout` means HTP was reached but took too long over the report
+five times; as after the size codes, the next scan uses half the limits.
 
 **`paused` and `scanner_offline` mean the scan continues by itself and must not be
 requested again.** Neither is a failure.

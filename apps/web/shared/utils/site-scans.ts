@@ -22,7 +22,7 @@ export function isScanStatus(value: unknown): value is ScanStatus {
     && text(last.finished_at) && optional(last.error) && typeof last.report_saved === 'boolean')
 }
 
-const SIZE_CODES = ['report_byte_limit', 'policy_manifest_limit', 'evidence_extension_limit', 'policy_extension_limit', 'htp_report_limit']
+const SIZE_CODES = ['report_byte_limit', 'policy_manifest_limit', 'evidence_extension_limit', 'policy_extension_limit', 'htp_report_limit', 'report_upload_timeout']
 const REASONS: Record<string, string> = {
   site_unreachable: 'the site could not be read. It may be down, redirect to another address or block scanners.',
   site_changed: 'the site’s address changed during the scan.',

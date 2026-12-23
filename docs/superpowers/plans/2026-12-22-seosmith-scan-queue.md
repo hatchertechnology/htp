@@ -15,7 +15,7 @@
 ## Global Constraints
 
 - Limits sent with each scan: start `https://<site>/`, `max_pages` 300, `max_resources` 1000, `max_duration_seconds` 3600, `delay_ms` 1000, `check_external_links` false. `binding_generation` is always 1.
-- Size failures: `report_byte_limit`, `policy_manifest_limit`, `evidence_extension_limit`, `policy_extension_limit`, `htp_report_limit`. The next scan halves pages and files, never under 50 and 100, and later scans keep the lower numbers.
+- Size failures: `report_byte_limit`, `policy_manifest_limit`, `evidence_extension_limit`, `policy_extension_limit`, `htp_report_limit`, `report_upload_timeout`. The next scan halves pages and files, never under 50 and 100, and later scans keep the lower numbers.
 - Times: due after 48 hours (6 after a failure); a request is refused within 1 hour of a successful scan; a running scan is stale after 5 minutes without a report; idle ask every 30 s, back-off to 5 minutes; "still working" every 60 s; dashboard poll 15 s.
 - One active scan per site and one running scan in total, enforced by partial unique indexes.
 - Fifth start of the same scan fails it with `too_many_attempts`, in Seosmith and in HTP.

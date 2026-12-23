@@ -441,7 +441,7 @@ async fn outer_timeout_keeps_the_permit_until_the_closure_ends() {
         .unwrap();
     let (status, json_body) = status_and_body(timed_out).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(json_body["error"], "validation_unavailable");
+    assert_eq!(json_body["error"], "validation_timeout");
     // The request returned, the closure is still running: busy, not a free slot.
     let second = app
         .clone()
@@ -454,7 +454,7 @@ async fn outer_timeout_keeps_the_permit_until_the_closure_ends() {
     // A free slot: the slow validator runs again and times out again (not busy).
     let (status, json_body) = status_and_body(third).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(json_body["error"], "validation_unavailable");
+    assert_eq!(json_body["error"], "validation_timeout");
     assert_eq!(upstream.count(), 0);
 }
 
@@ -471,7 +471,35 @@ async fn expired_receiver_deadline_is_retryable_not_a_verdict() {
         .unwrap();
     let (status, body) = status_and_body(response).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body["error"], "validation_unavailable");
+    assert_eq!(body["error"], "validation_timeout");
+}
+
+/// Not a matter of time, so not a "too slow" answer.
+#[tokio::test]
+async fn a_validator_that_breaks_is_unavailable_not_too_slow() {
+    fn stub(_: &[u8], _: Instant) -> Result<Admitted, AdmissionError> {
+        Err(AdmissionError {
+            stage: htp_s14_receiver::AdmissionStage::Inspection,
+            error: InspectionError::SemanticValidationNotImplemented,
+        })
+    }
+    fn broken(_: &[u8], _: Instant) -> Result<Admitted, AdmissionError> {
+        panic!("synthetic")
+    }
+    let upstream = Upstream::replying(200, json!({}));
+    let url = upstream.serve().await;
+    for validate in [stub as Validator, broken] {
+        let (id, _, body) = envelope(FIXTURE);
+        let mut faulty = state(&url);
+        faulty.validate = validate;
+        let response = router_with(faulty)
+            .oneshot(post_request(id, body))
+            .await
+            .unwrap();
+        let (status, body) = status_and_body(response).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], "validation_unavailable");
+    }
 }
 
 async fn database_says(status: u16, message: &str, code: &str) -> (StatusCode, Value) {
@@ -533,10 +561,18 @@ async fn database_errors_follow_the_h2_contract() {
         (500, "s14_schema4_rows_exist", "55000", 503, "unavailable"),
         (
             500,
-            "canceling statement due to statement timeout",
+            "canceling statement due to user request",
             "57014",
             503,
             "unavailable",
+        ),
+        // The database had the report and ran out of time over it.
+        (
+            500,
+            "canceling statement due to statement timeout",
+            "57014",
+            503,
+            "commit_timeout",
         ),
     ];
     for (upstream_status, message, code, want, name) in cases {
@@ -546,6 +582,33 @@ async fn database_errors_follow_the_h2_contract() {
             (want, name),
             "{message}"
         );
+    }
+}
+
+/// The request budget can end before the database's own limit does.
+#[tokio::test]
+async fn a_commit_without_an_answer_in_time_is_too_slow_and_no_connection_is_not() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent = (silent.local_addr().unwrap(), silent);
+    for (url, name) in [
+        (format!("http://{}", silent.0), "commit_timeout"),
+        ("http://127.0.0.1:1".to_owned(), "unavailable"),
+    ] {
+        let commit = CommitV4 {
+            p_token: "t",
+            p_delivery_id: Uuid::nil(),
+            p_sha256: "s",
+            p_report_json: "{}",
+            p_summary_text: "{}",
+            p_validator_revision: "v",
+        };
+        let failure = WebsiteStore::new(&url, "publishable")
+            .commit_seosmith_v4(SERVICE_KEY, &commit, Duration::from_millis(200))
+            .await
+            .unwrap_err();
+        let (status, body) = status_and_body(commit_response(failure)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body, json!({"error": name}));
     }
 }
 

@@ -232,6 +232,31 @@ test('site scans: simultaneous claims hand out one scan', async () => {
     psql(`delete from public.site_scans; delete from public.seosmith_workers where name = 'check'`)
   }
 })
+test('site scans: a migration that fails part way leaves nothing behind', () => {
+  // As migrate.sh sends it: psql in autocommit. Its own database holds only what the migration refers to.
+  const run = (sql, db) => spawnSync(psqlCommand[0], [...psqlCommand.slice(1), '-d', db, '-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1'], { input: sql, encoding: 'utf8' })
+  const migration = readFileSync(new URL('../../supabase/migrations/20261223000000_site_scans.sql', import.meta.url), 'utf8')
+  const added = `select (select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname ~ 'site_scans|seosmith_workers')
+    + (select count(*) from pg_proc where pronamespace = 'public'::regnamespace) + (select count(*) from pg_trigger where not tgisinternal)`
+  psql('drop database if exists site_scans_check')
+  psql('create database site_scans_check')
+  try {
+    const stub = run(`create schema auth; create table auth.users (id uuid primary key);
+      create function auth.jwt() returns jsonb language sql as $$ select '{}'::jsonb $$;
+      create function auth.uid() returns uuid language sql as $$ select null::uuid $$;
+      create table public.websites (id uuid primary key, owner_id uuid, fqdn text); create table public.seosmith_audits (delivery_id uuid)`, 'site_scans_check')
+    assert.equal(stub.status, 0, stub.stderr)
+    // The last statement fails, whether or not a commit follows it.
+    const broken = migration.replace(/\n(commit;\s*)?$/, (_, commit) => `\nselect 1/0;\n${commit ?? ''}`)
+    const failed = run(broken, 'site_scans_check')
+    assert.notEqual(failed.status, 0)
+    assert.match(failed.stderr, /division by zero/)
+    assert.equal(run(added, 'site_scans_check').stdout.trim(), '0')
+    const applied = run(migration, 'site_scans_check')
+    assert.equal(applied.status, 0, applied.stderr)
+    assert.notEqual(run(added, 'site_scans_check').stdout.trim(), '0')
+  } finally { psql('drop database site_scans_check') }
+})
 test('migrate.sh applies nothing on a second run', () => {
   const result = spawnSync(new URL('./migrate.sh', import.meta.url).pathname, [], { encoding: 'utf8', env: { ...process.env, PSQL: process.env.HTP_STACK_PSQL } })
   assert.equal(result.status, 0, result.stderr)

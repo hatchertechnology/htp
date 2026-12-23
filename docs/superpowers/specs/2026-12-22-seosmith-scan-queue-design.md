@@ -101,9 +101,12 @@ with 57 pages and 1,696 other files made a 3.9 MB report, so much higher limits
 would fail on size after a full crawl.
 
 A size failure is any of `report_byte_limit`, `policy_manifest_limit`,
-`evidence_extension_limit`, `policy_extension_limit` or `htp_report_limit`.
-After one, the site's next scan uses half the pages and half the other files
-(never under 50 and 100), and later scans keep the lower numbers.
+`evidence_extension_limit`, `policy_extension_limit`, `htp_report_limit` or
+`report_upload_timeout` (HTP was reached, but five times took too long to
+receive, check or save the report). After one, the site's next scan uses half
+the pages and half the other files (never under 50 and 100), and later scans
+keep the lower numbers. Lowering HTP's own limits reaches every site at its next
+scan; raising them does not reach a site that was already scanned.
 
 **These scans use report format `s14-wire-2`.** The format in use today,
 `s14-wire-1`, is known to fail on scans of this size. Both sides of `wire-2` are
@@ -144,6 +147,9 @@ display says so; the scan status does not hide it.
 - **HTP is down.** Delivery retries as now. The worker takes no new work
   until the report is accepted or refused. **(call)** After 24 hours of failed
   delivery the worker gives up on that report, so it cannot block the rest.
+- **HTP is up, but a report takes too long.** HTP says so with its own error
+  codes, apart from "unavailable". The fifth such answer ends the scan as
+  `report_upload_timeout`, after about 8 minutes, and the next scan is smaller.
 - **The site is renamed or deleted during a scan.** A rename marks the scan
   `failed` (`site_changed`); a delete removes it. The next "still working"
   message is answered with "stop", and the worker cancels its job.

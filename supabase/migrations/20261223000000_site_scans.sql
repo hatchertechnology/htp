@@ -1,7 +1,19 @@
 -- Site scans: one queue of website scans, filled by owners ("Scan now") and by a
 -- 48-hour rule, and worked by one scanner that asks for the next scan.
--- Lock order, wherever a function takes more than one: the advisory lock, the
--- worker row, the website row, the scan row.
+-- One transaction: migrate.sh runs psql in autocommit, so without it a failure
+-- would leave half of this behind.
+-- Lock order, wherever a function takes more than one of these:
+--   1. the queue lock, an advisory lock on 'site_scans' (request_site_scan and
+--      claim_site_scan, before anything else);
+--   2. the worker row;
+--   3. the delivery lock, an advisory lock on the delivery id
+--      (commit_seosmith_audit_v4, after the worker row);
+--   4. the website row;
+--   5. the scan row.
+-- No function takes both advisory locks.
+begin;
+set local lock_timeout = '5s';
+
 create table public.seosmith_workers (
   id uuid primary key default gen_random_uuid(),
   name text not null,
@@ -47,15 +59,19 @@ as $$
    order by s.finished_at desc, s.id limit 1
 $$;
 
--- The failures that mean the site was too big for one report.
+-- The failures that mean the site was too big for one report. The last one: HTP
+-- was reached, but took too long over the report each time.
 create function public.site_scan_size_codes()
 returns text[] language sql immutable security definer set search_path = ''
 as $$
-  select array['report_byte_limit','policy_manifest_limit','evidence_extension_limit','policy_extension_limit','htp_report_limit']
+  select array['report_byte_limit','policy_manifest_limit','evidence_extension_limit','policy_extension_limit','htp_report_limit',
+    'report_upload_timeout']
 $$;
 
 -- The limits for a new scan: the defaults, lowered to what the address's last
--- ended scan used, and halved again when that scan was too big for one report.
+-- ended scan used, and to half of that when it was too big for one report.
+-- Lowering a default here reaches every site at its next scan. Raising one does
+-- not: a site already scanned keeps the limits of its last scan.
 create function public.site_scan_limits(p_website_id uuid, p_fqdn text)
 returns jsonb language plpgsql stable security definer set search_path = ''
 as $$
@@ -73,7 +89,9 @@ begin
     v_pages := greatest(v_pages / 2, 50);
     v_resources := greatest(v_resources / 2, 100);
   end if;
-  return v_limits || jsonb_build_object('max_pages', v_pages, 'max_resources', v_resources);
+  return v_limits || jsonb_build_object(
+    'max_pages', least((v_limits->>'max_pages')::integer, v_pages),
+    'max_resources', least((v_limits->>'max_resources')::integer, v_resources));
 end $$;
 
 -- When the address is next due: 48 hours after its last scan ended, 6 after a
@@ -383,3 +401,5 @@ begin
 end $$;
 revoke all on function public.commit_seosmith_audit_v4(text,uuid,text,text,text,text) from public,anon,authenticated,service_role;
 grant execute on function public.commit_seosmith_audit_v4(text,uuid,text,text,text,text) to service_role;
+
+commit;

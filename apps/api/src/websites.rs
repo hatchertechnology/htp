@@ -431,7 +431,13 @@ impl WebsiteStore {
             .await
             .map_err(|error| {
                 log_ingest_failure("worker-v4", diagnostic_id, started, &error);
-                CommitV4Error::Unavailable
+                // The token lookup of this same request was just answered, so
+                // the time went into this commit, not into an outage.
+                if error.is_timeout() && !error.is_connect() {
+                    CommitV4Error::Timeout
+                } else {
+                    CommitV4Error::Unavailable
+                }
             })?;
         let status = response.status();
         if status.is_success() {
@@ -884,6 +890,8 @@ pub(crate) enum CommitV4Error {
     ScanNotActive,
     /// The report is not the one the scan asked for.
     ScanMismatch,
+    /// The call reached the database and ran out of time there.
+    Timeout,
     Unavailable,
 }
 
@@ -923,6 +931,8 @@ fn commit_v4_error(body: &[u8]) -> CommitV4Error {
                 })
                 .map(str::to_owned),
         ),
+        // Postgres's own text; the SQLSTATE (57014) also covers a cancel by hand.
+        Some("canceling statement due to statement timeout") => CommitV4Error::Timeout,
         _ => CommitV4Error::Unavailable,
     }
 }
